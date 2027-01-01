@@ -1,0 +1,59 @@
+{
+  "name": "dsh-privacy-guard",
+  "version": "0.0.1",
+  "description": "Simulate file access and data sharing rules for each workspace in DeepSeek Harness.",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "privacy",
+    "permissions",
+    "simulation"
+  ],
+  "type": "module",
+  "main": "./index.js",
+  "engines": {
+    "dsh": "^0.4.1-alpha.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/*.json",
+    "docs/*.md",
+    "src",
+    "tests"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "esbuild src/client.jsx --bundle --target=es2022 --charset=utf8 --outfile=client.js",
+    "test": "node --disallow-code-generation-from-strings tests/policy.test.js",
+    "prepack": "npm run build && npm test"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "author": "bihongcue876"
+}
