@@ -1,0 +1,424 @@
+import { ruleSource, togglePurpose, noSendDemo, visibleSelection, loadWorkspace, actions, modes, choices, uses, fields, blank, resources, validate, equal, change, resolve, template, importDraft, workspace } from './policy.js'
+import { grantKey, decide, durations, sampleOf, issue, expire } from './simulate.js'
+import { expansions, decision, saveDraft } from './review.js'
+import { strings } from './strings.js'
+import css from './style.css' with { type: 'text' }
+
+const id = 'dsh-privacy-guard'
+const globalKey = id + ':draft:1'
+const sampleTable = JSON.stringify([
+  {name:'customer', type:'text', view:'MOCK', value:'Demo', share:true},
+  {name:'amount', type:'number', view:'MOCK', value:1200, share:false},
+  {name:'token', type:'text', view:'HIDDEN'}
+],null,2)
+
+function load(key) {
+  let target = globalKey
+  try {
+    const raw = localStorage.getItem(target)
+    const common = raw === null ? blank() : validate(JSON.parse(raw))
+    target = key
+    const text = key === globalKey ? raw : localStorage.getItem(key)
+    const {draft,stale} = key === globalKey ? {draft:common} : loadWorkspace(text === null ? blank() : JSON.parse(text),common)
+    return {raw, common, text, draft, stale}
+  } catch { return {failed:target} }
+}
+const nameOf = (item,t) => item.title || t(item.id)
+function format(value,t,missing = "unset") {
+  if (Array.isArray(value)) return value.map(k => t(k)).join(" · ") || t("purposeEmpty")
+  if (typeof value === "boolean") return t(value ? "hardOn" : "hardOff")
+  return t(value ?? missing)
+}
+
+window.__ModuleLoader__.load({
+  id,
+  factory(require) {
+    const React = require('react')
+    const {useState, useEffect, useRef, useSyncExternalStore} = React
+    function Pick({t, options, value, set, label, disabled, empty}) {
+      return <select aria-label={label} value={value ?? ""} disabled={disabled} onChange={e => set(e.target.value || undefined)}>
+        {empty && <option value="">{empty}</option>}
+        {options.map(k => <option key={k} value={k}>{t(k)}</option>)}
+      </select>
+    }
+    function Button({children, active, ...props}) {
+      return <button type="button" className={active ? "pg-btn pg-active" : "pg-btn"} {...props}>{children}</button>
+    }
+    function SampleFields({t, mock, setMock}) {
+      let rows
+      try {
+        rows = JSON.parse(mock)
+        if (!Array.isArray(rows) || rows.length > 32 || !rows.every(row => row && typeof row.name === "string" && ["MOCK","EMPTY","HIDDEN"].includes(row.view))) return null
+      } catch { return null }
+      const save = next => setMock(JSON.stringify(next,null,2))
+      function editRow(i,changes) {
+        save(rows.map((r,j) => i === j ? {...r,...changes} : r))
+      }
+      return <div className="pg-samples">
+        {rows.map((row,i) => {
+          const type = row.type === "list" ? "array" : row.type || "text"
+          const options = Array.isArray(row.options) ? row.options.filter(o => typeof o === "string") : []
+          const value = ["string","boolean","number"].includes(typeof row.value) ? String(row.value) : ""
+          return <fieldset key={i}><legend>{i+1}</legend>
+            <input value={row.name} aria-label={t("field")} placeholder={t("field")} maxLength={40} onChange={e => editRow(i,{name:e.target.value})}/>
+            <Pick t={t} label={t("view")} options={["MOCK","EMPTY","HIDDEN"]} value={row.view} set={view => editRow(i,{view,share:false,value:undefined})}/>
+            {row.view !== "HIDDEN" && <>
+              <Pick t={t} label={t("sampleKind")} options={["text","number","boolean","date","enum","array"]} value={type} set={k => editRow(i,{type:k==="array"?"list":k,value:k==="boolean"?false:k==="array"?[]:"",share:false})}/>
+              {row.view === "MOCK" && (type === "boolean" ?
+                <Pick t={t} label={t("sampleValue")} options={["yes","no"]} value={row.value === true ? "yes" : "no"} set={v => editRow(i,{value:v === "yes"})}/> :
+                type === "enum" ? <>
+                  <input aria-label={t("options")} placeholder={t("options")} value={options.join(",")} onChange={e => editRow(i,{options:e.target.value.split(","),value:undefined})}/>
+                  <select aria-label={t("sampleValue")} value={value} onChange={e => editRow(i,{value:e.target.value})}><option value="">—</option>{options.map((o,j) => <option key={j} value={o}>{o}</option>)}</select>
+                </> : type === "array" ? <small>{t("listValue")}</small> :
+                <input aria-label={t("sampleValue")} type={type === "number" || type === "date" ? type : "text"} placeholder={t("sampleValue")} value={value} maxLength={512} onChange={e => editRow(i,{value:type === "number" && e.target.value !== "" ? Number(e.target.value) : e.target.value})}/>)}
+              <label><input type="checkbox" checked={row.share === true} onChange={e => editRow(i,{share:e.target.checked})}/>{t("share")}</label>
+            </>}
+            <Button onClick={() => save(rows.filter((_,j) => i!==j))}>{t("remove")}</Button>
+          </fieldset>
+        })}
+        <Button disabled={rows.length >= 32} onClick={() => save([...rows,{name:"",type:"text",view:"MOCK",value:"",share:false}])}>{t("addField")}</Button>
+      </div>
+    }
+    function Editor({t, item, parent, rule, result, patch, restore, mock, setMock, test, remove, local}) {
+      const fixed = noSendDemo(item.id)
+      const purposes = result.purposes ?? []
+      return <aside>
+        <div className="pg-line"><strong>{nameOf(item,t)}</strong><small>{item.kind && t(item.kind)} {item.path}</small></div>
+        <p>{t((item.kind ? "custom" : item.id) + "Help")}</p>
+        <div className="pg-rule pg-columns"><span>{t("fieldLabel")}</span><span>{t("currentValue")}</span><span>{t("effective")}</span></div>
+        {["view", ...actions].map(k => {
+          const disabled = k === "send" && (fixed || result.hard)
+          return <div key={k} className="pg-setting">
+            <label className="pg-rule"><span>{t(k)}</span>
+              <Pick t={t} label={t(k)} disabled={disabled} options={k === "view" ? modes : choices} value={rule[k]}
+                empty={local ? t("inherit") + " · " + format(parent[k],t) : t("unset")} set={v => patch(k,v)}/>
+              <b>{format(result[k],t)}</b></label>
+            <small>{t(k === "send" && fixed ? "noSendDemo" : k + "Help")}</small>
+            {(k === "read" || k === "send") && !disabled && result[k] && result[k] !== "deny" && !result.view && <small>{t("needView")}</small>}
+            {k === "send" && !disabled && result.send && result.send !== "deny" && !purposes.length && <small>{t("needsPurpose")}</small>}
+            {k === "view" && result.view && <small>{t(result.view)} · {t(result.view + "Help")}</small>}
+          </div>
+        })}
+        {!fixed && <>
+          <label><input type="checkbox" disabled={!!parent.hard} checked={!!result.hard} onChange={e => patch("hard",e.target.checked || undefined)}/>{t("hard")}</label>
+          <small>{t(parent.hard ? "blocked" : "hardHelp")}</small>
+          <fieldset disabled={!!result.hard}><legend>{t("purposes")} · {format(result.purposes,t)}</legend>
+            <small>{t(local && rule.purposes?.length === 0 ? "excludePurposes" : "purposesHelp")}</small>
+            {uses.map(u => <label key={u} title={t(u+"Help")}><input type="checkbox" checked={purposes.includes(u)} onChange={e => patch("purposes",togglePurpose(purposes,parent.purposes,u,e.target.checked))}/>{t(u)}</label>)}
+            {rule.purposes && <Button onClick={() => patch("purposes",undefined)}>{t(local ? "inherit" : "unsetPurpose")}</Button>}
+          </fieldset>
+        </>}
+        {result.view === "MOCK" && <div className="pg-stack">{t("mock")}
+          {item.kind === "table" ? <>
+            <p>{t("tableHelp")}</p><SampleFields {...{t,mock,setMock}}/>
+            {sampleOf(item,result,mock) === null && <p role="alert">{t("mockError")}</p>}
+            <details><summary>{t("raw")}</summary><textarea aria-label={t("raw")} rows={10} maxLength={8192} value={mock} onChange={e => setMock(e.target.value)}/></details>
+          </> : <textarea aria-label={t("mock")} rows={2} maxLength={8192} value={mock} onChange={e => setMock(e.target.value)}/>}
+        </div>}
+        <small>{t("previewHint")}</small>
+        <pre>{result.read === "allow" ? !result.view ? t("needView") : sampleOf(item,result,mock) ?? t("noSample") : format(result.read,t)}</pre>
+        <div className="pg-line"><Button onClick={restore}>{t(local ? "restore":"revert")}</Button>
+          {test && <Button onClick={test}>{t("test")}</Button>}
+          {remove && <Button onClick={remove}>{t("remove")}</Button>}</div>
+      </aside>
+    }
+    function SettingGuide({t}) {
+      const describe = keys => <dl>{keys.map(k => <div key={k}><dt>{t(k)}</dt><dd>{t(k+"Help")}</dd></div>)}</dl>
+      return <details className="pg-guide pg-box"><summary>{t("helpTitle")}</summary>
+        {describe(["unset",...choices])}
+        <strong>{t("viewOptions")}</strong>{describe(modes)}
+        <strong>{t("purposeHint")}</strong>{describe(uses)}
+      </details>
+    }
+    function Grants({t, items, item, select, result, mock, space}) {
+      const [q,set] = useState({tool:'reader',action:'read',target:'proxy',purpose:'infer',part:'first',duration:'once'})
+      const [grants,update] = useState([])
+      const [receipt,show] = useState(null)
+      useEffect(() => {
+        const timer = setInterval(() => update(old => old.some(g => g.until <= Date.now()) ? expire(old,null) : old),1000)
+        return () => clearInterval(timer)
+      },[])
+      const outbound = q.action === 'send'
+      const query = {workspace:space,task:'demo',id:item.id,tool:q.tool,action:q.action,
+        target:outbound?q.target:null,purpose:outbound?q.purpose:null,part:outbound?q.part:null}
+      const sample = sampleOf(item,result,mock,outbound)
+      const decision = decide(result,query,sample,grants)
+      const eligible = ["deny","ask"].includes(decision)
+      function run() {
+        const d = decide(result,query,sample,grants)
+        const used = grants.find(g => g.key === grantKey(query))
+        if (used?.duration === 'once') update(expire(grants,used.key))
+        show(['allow','granted'].includes(d) ? 'completed' : d)
+      }
+      const control = (key,options) => <label>{t(key)}<Pick t={t} label={t(key)} options={options} value={q[key]} set={v => {show(null); set({...q,[key]:v})}}/></label>
+      return <section className="pg-grants"><p>{t("grantsHelp")}</p>
+        <div className="pg-line"><label>{t("resource")}<select value={item.id} onChange={e => {select(e.target.value);show(null)}}>
+          {items.map(x => <option key={x.id} value={x.id}>{nameOf(x,t)}</option>)}
+        </select></label>{control("tool",["reader","editor"])}{control("action",actions)}
+        {outbound && <>{control("target",["proxy","demoA","demoB"])}{control("purpose",uses)}{control("part",["first","second"])}</>}
+        {control("duration",Object.keys(durations))}</div>
+        <p>{t("review")} {t("denyHelp")}</p>
+        <div className="pg-box"><strong>{t("result")} · {t(decision)}</strong>
+          {decision === "unset" && <p>{t("unsetHelp")}</p>}
+          {outbound && eligible && <pre>{t(q.target)} · {t(q.purpose)} · {t(q.part)} · {new TextEncoder().encode(sample).length} {t("previewSize")} · {sample}</pre>}
+          {["allow","granted"].includes(decision) && ["read","send"].includes(q.action) && <pre>{sample}</pre>}
+          <div className="pg-line"><Button disabled={!eligible} onClick={() => {
+            const grant = issue(result,query,sample,q.duration)
+            if (grant) { update([...expire(grants,grant.key),grant]);show(null) }
+          }}>{t("approve")}</Button>
+          <Button disabled={decision === "unset"} active onClick={run}>{t("execute")}</Button><span role="status">{receipt && t(receipt)}</span></div>
+        </div>
+        <h3>{t("grants")} · {grants.length}</h3>
+        {!grants.length && <p>{t("noGrants")}</p>}
+        {grants.map(g => <div className="pg-line pg-box" key={g.key}>
+          <strong>{nameOf(items.find(x => x.id === g.q.id),t)}</strong>
+          {[g.q.tool,g.q.action,g.q.target,g.q.purpose,g.q.part,g.duration].filter(Boolean).map(k => t(k)).join(" · ")}
+          {Number.isFinite(g.until) && new Date(g.until).toLocaleTimeString()}
+          <Button onClick={() => {update(expire(grants,g.key));show(null)}}>{t("revoke")}</Button></div>)}
+        <div className="pg-line">{["task","session"].map(k => <Button key={k} onClick={() => {update(expire(grants,k));show(null)}}>{t(k === "task" ? "endTask" : "endSession")}</Button>)}</div>
+      </section>
+    }
+    // The host card requires an actual scope binding, even when launched from a root slot.
+    const reviewSlot = "privacy-guard.review"
+    function ScopedReview({sessionId, expectedSession, request, backup, renderFactorySlot}) {
+      if (!sessionId || sessionId !== expectedSession) return backup
+      return renderFactorySlot("conversation.approval.card", request, {fallback:backup})
+    }
+    let sequence = 0
+    function Review({t, session, renderFactorySlot, subject, local, allow, reject}) {
+      const [requestKey] = useState(() => id + ":review:" + ++sequence)
+      const current = useRef(null)
+      React.useLayoutEffect(() => {
+        const answer = decision(allow, reject)
+        current.current = answer
+        return answer.cancel
+      }, [requestKey])
+      const request = {
+        requestKey, subject:{name:subject}, title:t("riskPrompt"),
+        description:t(local ? "riskLocal" : "riskGlobal") + " " + t("riskDetail"),
+        allowLabel:t("riskAllow"),
+        canAnswer:() => current.current?.canAnswer() === true,
+        onAllow:async () => current.current?.onAllow(),
+        onReject:async () => current.current?.onReject(),
+      }
+      const backup = <div>
+        <strong>{subject}</strong> · <small>{t("riskFallback")}</small>
+        <p>{request.title} {request.description}</p>
+        <div className="pg-line"><Button onClick={request.onReject}>{t("riskReject")}</Button>
+          <Button active onClick={request.onAllow}>{request.allowLabel}</Button></div>
+      </div>
+      return session && renderFactorySlot
+        ? renderFactorySlot(reviewSlot,{expectedSession:session,request,backup},{fallback:backup})
+        : backup
+    }
+    function Center({t, space, onClose, session, renderFactorySlot}) {
+      const diff = useRef(null)
+      const [revision,bump] = useState(0)
+      const [tab,switchTab] = useState('global')
+      const local = tab !== 'global'
+      const key = local ? globalKey + ':' + encodeURIComponent(space.workspaceId) : globalKey
+      const [saved,baseline] = useState(() => load(globalKey))
+      const [draft,setDraft] = useState(saved.draft)
+      const [notice,notify] = useState(null)
+      const [conflict,setConflict] = useState(false)
+      const message = conflict ? "conflict" : notice
+      const [active,select] = useState("workspace")
+      const [checked,check] = useState([])
+      const [category,filter] = useState("all")
+      const [source,scope] = useState("check")
+      const [search,find] = useState("")
+      const [panel,open] = useState("")
+      React.useLayoutEffect(() => { if (panel === "diff") diff.current?.focus() },[panel])
+      const [text,edit] = useState("")
+      const [mocks,store] = useState({})
+      useEffect(() => {
+        const externalChange = e => {
+          if (e.key === null || e.key === key || e.key === globalKey) setConflict(true)
+        }
+        window.addEventListener("storage",externalChange)
+        return () => window.removeEventListener("storage",externalChange)
+      },[key])
+      const [action,choose] = useState("send")
+      const [value,pick] = useState("")
+      const dirty = !equal(saved.draft,draft) || Boolean(saved.stale?.length)
+      function reset(next = tab) {
+        if (!equal(saved.draft,draft) && !window.confirm(t("discard"))) return
+        const nextKey = next === "global" ? globalKey : globalKey + ":" + encodeURIComponent(space.workspaceId)
+        const data = load(nextKey)
+        switchTab(next); setConflict(false); baseline(data); setDraft(data.draft); notify(null); open(""); check([]); edit("")
+        filter("all"); scope("check"); find(""); pick("")
+      }
+      if (saved.failed) return <div role="alert">{t("error")}
+        <Button onClick={() => reset()}>{t("reload")}</Button>
+        <Button onClick={() => {
+          if (!window.confirm(t("checkClear"))) return
+          try { localStorage.removeItem(saved.failed); reset() } catch { notify("error") }
+        }}>{t("clear")}</Button>{onClose && <Button onClick={onClose}>{t("close")}</Button>}</div>
+      const parent = local ? saved.common : blank()
+      const items = resources(parent,draft)
+      const effective = x => resolve(x,parent,draft)
+      const from = (x,layer = draft) => ruleSource(x.id,layer,parent,local)
+      const rows = items.filter(x => (category === "all" || x.category === category) && (source === "check" || from(x,saved.draft) === source) && nameOf(x,t).toLowerCase().includes(search.trim().toLowerCase()))
+      const {current,selected} = visibleSelection(rows,active,checked)
+      const item = current || items[0]
+      const result = effective(item)
+      const rule = draft.rules[item.id] || {}
+      const mock = mocks[item.id] ?? (item.kind === "table" ? sampleTable : item.sample || "")
+      const changes = resources(parent,saved.draft).concat(items.filter(x => draft.custom.some(c => c.id === x.id) && !saved.draft.custom.some(c => c.id === x.id))).flatMap(x => {
+        const before = saved.draft.rules[x.id] || {}, after = draft.rules[x.id] || {}
+        const prefix = nameOf(x,t) + " · "
+        const lines = fields.filter(k => !equal(before[k],after[k])).map(k => prefix+t(k)+"   "+format(before[k],t,local ? "inherit" : "unset")+" → "+format(after[k],t,local ? "inherit" : "unset"))
+        if (!items.some(i => i.id === x.id)) lines.push(prefix+t("remove"))
+        else if (draft.custom.some(c => c.id === x.id) && !saved.draft.custom.some(c => c.id === x.id)) lines.push(prefix+t("new"))
+        return lines
+      })
+      if (saved.stale?.length) changes.unshift(t("stale"), ...saved.stale)
+      const risks = expansions(parent, saved.draft, draft).map(({item:x,field,from,to}) => {
+        const label = nameOf(x,t) + (x.path ? " (" + x.path + ")" : "")
+        const detail = field === "remove" ? t("riskRemoval") : field === "hard" ? t("riskHard")
+          : t(field) + "   " + format(from,t) + " → " + format(to,t)
+        return label + " · " + detail
+      })
+      function modify(next) {
+        try {
+          validate(next,parent); setDraft(next); bump(n => n+1); notify(null)
+        } catch { notify("invalid") }
+      }
+      function preview() {
+        open("diff")
+        if (panel === "diff") diff.current?.focus()
+      }
+      function commit() {
+        try {
+          if (conflict) return
+          const next = saveDraft(localStorage,globalKey,key,saved,draft)
+          if (!next) return setConflict(true)
+          baseline(next); notify("saved"); open("")
+        } catch { bump(n => n+1); notify("error") }
+      }
+      function restore(remove) {
+        const rules = {...draft.rules}; delete rules[item.id]
+        modify({...draft,rules,custom:remove ? draft.custom.filter(x => x.id !== item.id) : draft.custom})
+        if (remove) { check([]); select("workspace") }
+      }
+      function add(e) {
+        e.preventDefault()
+        try {
+          const form = new FormData(e.currentTarget)
+          const kind = form.get("kind")
+          const entry = {id:"custom-"+crypto.randomUUID(),kind,title:form.get("title").trim(),path:kind === "table" ? "" : form.get("path").trim()}
+          const next = {...draft,custom:[...draft.custom,entry]}
+          modify(validate(next,parent)); select(entry.id); filter("custom"); scope("check"); find("");open("")
+        } catch { notify("invalid") }
+      }
+      const toggle = k => open(panel === k ? "" : k)
+      const close = () => { if (!dirty || window.confirm(t("discard"))) onClose() }
+      return <>
+        <div className="pg-line pg-head"><strong>{t("title")}</strong><small>0.0.1</small><b>{t("notice")}</b>
+          {onClose && <Button onClick={close} aria-label={t("close")}>×</Button>}</div>
+        <p>{t("boundary")} {space ? space.title || t("local") : t("noWorkspace")}</p>
+        <nav className="pg-line">{["global","local","grants"].map(k => <Button key={k} active={tab === k} aria-pressed={tab===k} disabled={!space && k!=="global"} onClick={() => tab !== k && reset(k)}>{t(k)}</Button>)}
+          {tab !== "grants" && <><span className="pg-grow"/><small role="status">{dirty && t("dirty")}</small>
+          <Button disabled={!dirty || conflict} active={dirty} onClick={preview}>{t(panel === "diff" ? "diff" : "save")}</Button></>}</nav>
+        {saved.stale?.length > 0 && <div className="pg-box" role="status">{t("stale")} · {saved.stale.length}</div>}
+        {message && <div role="status" className="pg-box">{t(message)} {message === "conflict" && <Button onClick={() => reset()}>{t("reload")}</Button>}</div>}
+        {tab === "grants" ? !conflict && <Grants {...{t,items,item,select,result,mock}} space={space.workspaceId}/> : <>
+          <p>{t(local ? "localHint" : "generalHint")}</p>
+          <SettingGuide t={t}/>
+          <div className="pg-line">
+            {["new","batch","diff","transfer"].map(k => <Button key={k} active={k===panel} onClick={() => toggle(k)}>{t(k)}</Button>)}
+            <Button onClick={() => {modify({...draft,rules:{}});open("diff")}}>{t(local ? "resetLocal" : "reset")}</Button>
+          </div>
+          {panel === "new" && <form className="pg-box pg-line" onSubmit={add}>
+            <input name="title" aria-label={t("name")} placeholder={t("name")} maxLength={48} required/>
+            <select name="kind" aria-label={t("kind")}>{["document","folder","table"].map(k => <option key={k} value={k}>{t(k)}</option>)}</select>
+            <input name="path" aria-label={t("path")} placeholder={t("path")} maxLength={180}/>
+            <button className="pg-btn" type="submit">{t("new")}</button><small>{t("localOnly")}</small></form>}
+          {panel === "batch" && <div className="pg-line pg-box">{t("selected")} {selected.length}
+            <Pick t={t} label={t("action")} options={actions} value={action} set={v => {choose(v);pick("")}}/>
+            <Pick t={t} label={t("batch")} empty={t("chooseBatch")} options={[local ? "inherit" : "unset",...choices]} value={value} set={pick}/>
+            <Button disabled={!selected.length || !value} onClick={() => {
+              const setting = choices.includes(value) ? value : undefined
+              if (action === "send" && setting && items.some(x => selected.includes(x.id) && (noSendDemo(x.id) || (effective(x).hard && setting !== "deny")))) return notify("invalid")
+              modify(selected.reduce((d,k) => change(d,k,action,setting),draft));check([]);pick("");open("diff")
+            }}>{t("apply")}</Button></div>}
+          {panel === "diff" && <section className="pg-box" tabIndex={-1} ref={diff} aria-label={t("diff")}>
+            <strong>{t("confirmation")}</strong><pre>{changes.join("\n") || t("none")}</pre>
+            {risks.length > 0 && <div className="pg-review">
+              <strong>{t("riskHeading")} · {risks.length}</strong> <small>{t("riskBefore")}</small>
+              <pre tabIndex={0}>{risks.join("\n")}</pre>
+              {!conflict && <Review key={revision} {...{t,session,renderFactorySlot,local}}
+                subject={local ? t("local") + " · " + (space.title || space.workspaceId) : t("global")}
+                allow={commit} reject={() => {open("");notify("riskDenied")}}/>}
+            </div>}
+            <div className="pg-line">
+              {!risks.length && <Button disabled={!dirty || conflict} active={dirty} onClick={commit}>{t("saveReview")}</Button>}
+              <Button onClick={() => reset()}>{t("reload")}</Button>
+            </div></section>}
+          {panel === "transfer" && <div className="pg-box"><p>{t("transferHelp")}</p>
+            <textarea rows={5} value={text} aria-label={t("copy")} placeholder={t("copy")} maxLength={65536} onChange={e => edit(e.target.value)}/>
+            <div className="pg-line"><Button onClick={() => edit(template(draft))}>{t("export")}</Button>
+            <Button onClick={() => {try {modify(importDraft(text,draft,parent));edit("");open("diff")} catch {notify("invalid")}}}>{t("import")}</Button></div></div>}
+          <div className="pg-line"><input value={search} aria-label={t("search")} placeholder={t("search")} onChange={e => {find(e.target.value);check([])}}/>
+            <Pick t={t} label={t("all")} value={category} set={v => {filter(v);check([])}} options={["all","file","sys","device","app","net","out","custom"]}/>
+            <Pick t={t} label={t("source")} value={source} set={v => {scope(v);check([])}} options={["check","defaults","global",...(local?["local"]:[])]}/>
+            <small>{rows.length} / {items.length} · {t("off")}</small></div>
+          {source !== "check" && <small>{t("filterHint")}</small>}
+          <div className="pg-layout"><div className="pg-scroll"><table>
+            <thead><tr><th>{t("resource")}</th>{["view",...actions,"source"].map(k => <th key={k}>{t(k)}</th>)}</tr></thead>
+            <tbody>{rows.map(x => {
+              const r = effective(x)
+              return <tr key={x.id} data-selected={x.id===item.id} onClick={() => select(x.id)}>
+                <td><label onClick={e => e.stopPropagation()}><input aria-label={nameOf(x,t)} type="checkbox" checked={selected.includes(x.id)} onChange={e => check(e.target.checked ? [...selected,x.id] : selected.filter(k => k!==x.id))}/></label>
+                  <button type="button" className="pg-btn pg-name">{nameOf(x,t)}</button></td>
+                {["view",...actions].map(k => <td key={k} data-state={r[k] ?? "unset"}>{format(r[k],t)}</td>)}
+                <td>{t(from(x))}</td></tr>
+            })}</tbody></table>{!rows.length && <p>{t("empty")}</p>}</div>
+            {current && <Editor {...{t,item,rule,result,mock,local}} parent={resolve(item,parent)}
+              restore={() => restore(false)} remove={draft.custom.some(c => c.id === item.id) ? () => restore(true) : null}
+              setMock={v => store({...mocks,[item.id]:v})} patch={(k,v) => modify(change(draft,item.id,k,v))}
+              test={space && (local || item.category !== "custom" || saved.draft.custom.some(x => x.id===item.id)) ? () => {if (dirty) return notify("unsavedGrant"); select(item.id); reset("grants")} : null}/>}
+          </div></>}
+      </>
+    }
+    function apply(ctx) {
+      ctx.effect(() => ctx.locale.register(id,strings))
+      const sessions = ctx.sessions.list, spaces = ctx.workspaces.list
+      const watchSession = fn => sessions.subscribe(fn)
+      const watchSpaces = fn => spaces.subscribe(fn)
+      ctx.slots.registerFactory({name:reviewSlot,scope:"session-maybe"},ScopedReview)
+      function Settings({t,onClose,renderFactorySlot}) {
+        const list = useSyncExternalStore(watchSession,() => sessions.getSnapshot())
+        const groups = useSyncExternalStore(watchSpaces,() => spaces.getSnapshot())
+        const space = workspace(list,groups)
+        const active = Object.values(list?.byId || {}).filter(s => s.retainedBy?.mainView > 0)
+        const session = active.length === 1 ? active[0].id : undefined
+        return <div className="pg-root"><style>{css}</style>
+          <Center key={JSON.stringify([session,space?.workspaceId])} {...{t,space,onClose,session,renderFactorySlot}}/></div>
+      }
+      function Launcher({t,renderFactorySlot}) {
+        const dialog = useRef(null)
+        const [opened,open] = useState(false)
+        return <>
+          <button type="button" title={t("title")} aria-label={t("launch")} aria-haspopup="dialog"
+            style={{display:"grid",placeItems:"center",width:30,height:30,background:"transparent",color:"inherit",border:0,cursor:"pointer"}}
+            onClick={() => {open(true);dialog.current.showModal()}}>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 2 3 6v5q0 7 9 11 9-4 9-11V6Z"/><rect x="9" y="10" width="6" height="6" rx="1"/><path d="M10 10V8a2 2 0 0 1 4 0v2"/>
+            </svg>
+          </button>
+          <dialog ref={dialog} className="pg-dialog" aria-label={t("title")} onClose={() => open(false)}
+            onCancel={e => {const button = dialog.current.querySelector(".pg-head button"); if (button) {e.preventDefault();button.click()}}}>
+            {opened && <Settings t={t} renderFactorySlot={renderFactorySlot} onClose={() => dialog.current.close()}/>}
+          </dialog>
+        </>
+      }
+      const config = "plugins.bundle.config"
+      ctx.slots.inject(config,() => ctx.slots.register({name:config,key:id,locale:id},Settings))
+      const add = name => ctx.slots.register({name,id,locale:id,order:21},Launcher)
+      ctx.slots.inject("sidebar.footer.action",() => add("sidebar.footer.action"))
+      ctx.slots.inject("settings.action",() => ctx.slots.spec("sidebar.footer.action") ? [] : add("settings.action"))
+    }
+    return {inject:["slots","sessions","workspaces","locale"],apply}
+  },
+})

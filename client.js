@@ -1,0 +1,1225 @@
+(() => {
+  // src/policy.js
+  var actions = ["list", "read", "write", "send"];
+  var modes = ["REAL", "LOCKED", "MOCK", "EMPTY", "HIDDEN", "MINIMAL", "ISOLATED"];
+  var choices = ["deny", "ask", "allow"];
+  var uses = ["infer", "index", "sync", "diagnose", "improve", "train"];
+  var fields = ["view", ...actions, "hard", "purposes"];
+  var catalog = [
+    ["workspace", "file"],
+    ["docs", "file"],
+    ["history", "file"],
+    ["others", "file"],
+    ["config", "file", "MODE=test"],
+    ["secrets", "file"],
+    ["computer", "sys", "WORKSPACE-PC"],
+    ["user", "sys", "Developer"],
+    ["home", "sys", "C:\\Workspace\\User"],
+    ["lang", "sys", "zh-CN"],
+    ["region", "sys", "CN"],
+    ["timezone", "sys", "UTC+08:00"],
+    ["clock", "sys"],
+    ["os", "sys"],
+    ["env", "sys"],
+    ["product", "device"],
+    ["guid", "device"],
+    ["serial", "device"],
+    ["capacity", "device"],
+    ["network", "net"],
+    ["endpoint", "net"],
+    ["browser", "app"],
+    ["clipboard", "app"],
+    ["registry", "app"],
+    ["context", "out"],
+    ["diagnostics", "out"]
+  ];
+  var builtins = catalog.map(([id2, category, sample]) => ({ id: id2, category, sample }));
+  var blank = () => ({ version: 1, rules: {}, custom: [] });
+  var resources = (...layers) => [...builtins, ...layers.flatMap((layer) => layer.custom.map((item) => ({ ...item, category: "custom" })))];
+  var noSendDemo = (id2) => ["secrets", "product", "guid", "serial"].includes(id2);
+  function check(ok) {
+    if (!ok) throw new Error("invalid");
+  }
+  var record = (x) => x && typeof x === "object" && !Array.isArray(x);
+  var keys = (x, valid) => check(record(x) && Object.keys(x).every((k) => valid.includes(k)));
+  var unique = (a) => new Set(a).size === a.length;
+  function validate(layer, parent = blank()) {
+    keys(layer, ["version", "rules", "custom"]);
+    check(layer.version === 1 && Array.isArray(layer.custom) && layer.custom.length <= 64);
+    for (const c of layer.custom) {
+      keys(c, ["id", "title", "kind", "path"]);
+      check(typeof c.id === "string" && /^custom-[a-f0-9-]{36}$/.test(c.id));
+      check(typeof c.title === "string" && /^[^\x00-\x1f\/\\:]{1,48}$/.test(c.title) && c.title.trim());
+      check(["document", "folder", "table"].includes(c.kind));
+      check(typeof c.path === "string" && c.path.length <= 180);
+      if (c.kind === "table") check(c.path === "");
+      else check(c.path.split("/").every((p) => /^[^<>:"|?*\\\x00-\x1f]+$/.test(p) && !/[ .]$/.test(p) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(p)));
+    }
+    const ids = resources(parent, layer).map((x) => x.id);
+    check(unique(ids));
+    keys(layer.rules, ids);
+    for (const rule of Object.values(layer.rules)) {
+      keys(rule, fields);
+      for (const [key, value] of Object.entries(rule)) {
+        if (key === "hard") check(typeof value === "boolean");
+        else if (key === "purposes") check(Array.isArray(value) && unique(value) && value.every((v) => uses.includes(v)));
+        else check((key === "view" ? modes : choices).includes(value));
+      }
+    }
+    return layer;
+  }
+  var equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  function applyLayer(item, base, patch) {
+    const result = { ...base, ...patch };
+    if (base.hard) result.hard = true;
+    if (result.hard || noSendDemo(item.id) && result.send !== void 0) result.send = "deny";
+    if (result.view === "HIDDEN") for (const key of actions) result[key] = "deny";
+    if (["EMPTY", "MOCK", "MINIMAL"].includes(result.view)) result.write = "deny";
+    if (result.view === "LOCKED" && result.read === "allow") result.read = "ask";
+    if (result.purposes?.length === 0) result.send = "deny";
+    return result;
+  }
+  function resolve(item, common, local = blank()) {
+    const inherited = applyLayer(item, {}, common.rules[item.id]);
+    return applyLayer(item, inherited, local.rules[item.id]);
+  }
+  function change(layer, id2, key, value) {
+    const rules = { ...layer.rules }, rule = { ...rules[id2] };
+    if (value === void 0) delete rule[key];
+    else rule[key] = value;
+    if (Object.keys(rule).length) rules[id2] = rule;
+    else delete rules[id2];
+    return { ...layer, rules };
+  }
+  function template(layer) {
+    const result = blank();
+    for (const { id: id2 } of builtins) {
+      const rule = layer.rules[id2];
+      if (!rule) continue;
+      result.rules[id2] = { ...rule };
+      if (rule.hard || noSendDemo(id2)) delete result.rules[id2].send;
+    }
+    return JSON.stringify(validate(result), null, 2);
+  }
+  function importDraft(text, layer, parent = blank()) {
+    check(text.length <= 65536);
+    const incoming = validate(JSON.parse(text));
+    check(!incoming.custom.length);
+    let next = layer;
+    for (const [id2, rule] of Object.entries(incoming.rules)) {
+      const item = builtins.find((x) => x.id === id2);
+      const inherited = resolve(item, parent);
+      const hard = resolve(item, parent, layer).hard;
+      check(!(hard && rule.hard === false));
+      check(!((hard || rule.hard || noSendDemo(id2)) && rule.send && rule.send !== "deny"));
+      for (const [field, value] of Object.entries(rule)) {
+        next = change(next, id2, field, equal(value, inherited[field]) ? void 0 : value);
+      }
+    }
+    return validate(next, parent);
+  }
+  function workspace(sessions, spaces) {
+    if (spaces?.phase !== "ready") return null;
+    const entries = sessions?.byId || {};
+    const active = Object.values(entries).filter((row) => row.retainedBy?.mainView > 0);
+    if (active.length !== 1) return null;
+    let [s] = active;
+    const seen = /* @__PURE__ */ new Set();
+    while (["subagent", "side"].includes(s.origin)) {
+      if (seen.has(s.id) || !Object.hasOwn(entries, s.parentId)) return null;
+      seen.add(s.id);
+      s = entries[s.parentId];
+    }
+    const matches = spaces.items.filter((row) => row.sessionIds.includes(s.id));
+    return matches.length === 1 && matches[0].workspaceId ? matches[0] : null;
+  }
+  function loadWorkspace(layer, parent) {
+    check(record(layer) && Array.isArray(layer.custom) && record(layer.rules));
+    const known = new Set(resources(parent, layer).map((x) => x.id));
+    const rules = { ...layer.rules };
+    const stale = Object.keys(rules).filter((k) => /^custom-[a-f0-9-]{36}$/.test(k) && !known.has(k));
+    for (const key of stale) delete rules[key];
+    return { draft: validate({ ...layer, rules }, parent), stale };
+  }
+  function togglePurpose(current, inherited, purpose, checked) {
+    const next = checked ? [...current, purpose] : current.filter((v) => v !== purpose);
+    return next.length || inherited?.length ? next : void 0;
+  }
+  function ruleSource(id2, layer, parent, local) {
+    if (Object.keys(layer.rules[id2] || {}).length) return local ? "local" : "global";
+    return local && Object.keys(parent.rules[id2] || {}).length ? "global" : "defaults";
+  }
+  function visibleSelection(rows, active, checked) {
+    const ids = new Set(rows.map((x) => x.id));
+    return { current: rows.find((x) => x.id === active) ?? rows[0], selected: checked.filter((k) => ids.has(k)) };
+  }
+
+  // src/simulate.js
+  function assert(ok) {
+    if (!ok) throw new Error("invalidSample");
+  }
+  function tableSample(text, outbound) {
+    assert(typeof text === "string" && text.length <= 32768);
+    const rows = JSON.parse(text);
+    assert(Array.isArray(rows) && rows.length && rows.length <= 32);
+    const out = /* @__PURE__ */ Object.create(null), names = /* @__PURE__ */ new Set();
+    for (const row of rows) {
+      assert(row && typeof row.name === "string" && /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(row.name) && !names.has(row.name));
+      names.add(row.name);
+      assert(["MOCK", "EMPTY", "HIDDEN"].includes(row.view));
+      if (row.view === "HIDDEN") continue;
+      assert(["number", "boolean", "date", "enum", "text", "list"].includes(row.type));
+      let value = row.value;
+      if (row.view === "EMPTY") value = row.type === "text" ? "" : row.type === "list" ? [] : null;
+      else {
+        switch (row.type) {
+          case "number":
+            assert(Number.isFinite(value));
+            break;
+          case "boolean":
+            assert(typeof value === "boolean");
+            break;
+          case "date":
+            assert(typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(value).toISOString().slice(0, 10) === value);
+            break;
+          case "enum":
+            assert(Array.isArray(row.options) && typeof value === "string" && row.options.includes(value));
+            break;
+          case "text":
+            assert(typeof value === "string");
+            break;
+          case "list":
+            assert(Array.isArray(value) && value.every((x) => typeof x === "string"));
+            break;
+          default:
+            assert(false);
+        }
+      }
+      if (!outbound || row.share === true) out[row.name] = value;
+    }
+    assert(Object.keys(out).length > 0);
+    return JSON.stringify(out);
+  }
+  function sampleOf(item, rule, mock, outbound = false) {
+    if (rule.view === "HIDDEN") return null;
+    if (rule.view === "EMPTY") return ["browser", "folder"].includes(item.kind || item.id) ? "[]" : '""';
+    if (rule.view === "MOCK") {
+      try {
+        if (!mock?.trim()) return null;
+        return item.kind === "table" ? tableSample(mock, outbound) : mock;
+      } catch {
+        return null;
+      }
+    }
+    return { REAL: "[example]", LOCKED: "[example]", MINIMAL: "[summary]", ISOLATED: "[sandbox]" }[rule.view] ?? null;
+  }
+  var grantKey = (q) => JSON.stringify([q.workspace, q.task, q.tool, q.id, q.action, q.target, q.purpose, q.part]);
+  function decide(rule, q, sample, grants = [], now = Date.now()) {
+    if (!actions.includes(q.action) || rule.view === "HIDDEN") return "unavailable";
+    if (q.action === "write" && ["EMPTY", "MINIMAL", "MOCK"].includes(rule.view)) return "readonly";
+    if (q.action === "send") {
+      if (rule.hard) return "hard";
+      if (noSendDemo(q.id) && rule.send !== void 0) return "noSendDemo";
+    }
+    if (rule[q.action] === void 0) return "unset";
+    if (q.action === "send") {
+      if (!uses.includes(q.purpose) || !rule.purposes?.includes(q.purpose)) return "noPurpose";
+      if (!["demoA", "demoB"].includes(q.target)) return "unknownTarget";
+    }
+    if (["read", "send"].includes(q.action) && !rule.view) return "needView";
+    if (["read", "send"].includes(q.action) && sample == null) return "noSample";
+    if (grants.some((g) => g.key === grantKey(q) && g.until > now)) return "granted";
+    return rule[q.action];
+  }
+  var durations = { once: 0, task: 0, session: 0, minutes: 15 };
+  function issue(rule, q, sample, duration, now = Date.now()) {
+    if (!Object.hasOwn(durations, duration) || !["ask", "deny"].includes(decide(rule, q, sample))) return null;
+    return { key: grantKey(q), q, duration, until: duration === "minutes" ? now + 9e5 : Infinity };
+  }
+  function expire(grants, event, now = Date.now()) {
+    return grants.filter((g) => g.until > now && g.key !== event && event !== "session" && !(event === "task" && g.duration !== "session"));
+  }
+
+  // src/review.js
+  function widerView(from, to) {
+    if (from === to || to === "HIDDEN") return false;
+    return !(from === "REAL" && ["LOCKED", "EMPTY", "MINIMAL", "MOCK"].includes(to));
+  }
+  function expansions(parent, saved, draft) {
+    const changes = [];
+    const removed = saved.custom.filter((old) => !draft.custom.some((item) => item.id === old.id));
+    for (const item of removed) changes.push({ item, field: "remove" });
+    for (const item of resources(parent, draft)) {
+      const before = resolve(item, parent, saved);
+      const after = resolve(item, parent, draft);
+      const add = (field) => changes.push({ item, field, from: before[field], to: after[field] });
+      if (widerView(before.view, after.view)) add("view");
+      for (const field of actions) {
+        const from = before[field], to = after[field];
+        if (from === to || to === "deny") continue;
+        if (to === void 0 || choices.indexOf(to) > choices.indexOf(from)) add(field);
+      }
+      if (before.hard && !after.hard) add("hard");
+      if (after.purposes?.some((p) => !before.purposes?.includes(p)) || before.purposes && !after.purposes) add("purposes");
+    }
+    return changes;
+  }
+  function decision(allow, reject) {
+    let pending = true;
+    const settle = (callback) => async () => {
+      if (!pending) return;
+      pending = false;
+      callback();
+    };
+    return {
+      canAnswer: () => pending,
+      onAllow: settle(allow),
+      onReject: settle(reject),
+      cancel: () => {
+        pending = false;
+      }
+    };
+  }
+  function saveDraft(storage, globalKey2, key, saved, draft) {
+    if (storage.getItem(globalKey2) !== saved.raw || storage.getItem(key) !== saved.text) return null;
+    const local = key !== globalKey2;
+    const text = JSON.stringify(validate(draft, local ? saved.common : blank()));
+    storage.setItem(key, text);
+    return { raw: local ? saved.raw : text, common: local ? saved.common : draft, text, draft, stale: [] };
+  }
+
+  // src/strings.js
+  var strings = {
+    "zh": {
+      "all": "全部分类",
+      "sys": "系统环境",
+      "device": "设备信息",
+      "file": "文件资源",
+      "net": "网络资源",
+      "app": "应用数据",
+      "custom": "自定义资源",
+      "out": "数据外发",
+      "REAL": "真实",
+      "LOCKED": "锁定",
+      "MOCK": "模拟",
+      "HIDDEN": "隐藏",
+      "EMPTY": "留空",
+      "MINIMAL": "最小化",
+      "ISOLATED": "隔离",
+      "view": "可见内容",
+      "list": "枚举",
+      "read": "读取",
+      "write": "写入",
+      "send": "外发",
+      "allow": "允许",
+      "ask": "询问",
+      "deny": "拒绝",
+      "inherit": "继承",
+      "hard": "禁止外发例外",
+      "purposes": "外发用途",
+      "infer": "当前推理",
+      "index": "云端索引",
+      "sync": "同步",
+      "diagnose": "诊断",
+      "improve": "产品改进",
+      "train": "模型训练",
+      "workspace": "当前工作区普通文件",
+      "docs": "用户文档",
+      "history": "Git 历史",
+      "others": "其他项目",
+      "config": "环境配置副本",
+      "secrets": "密钥、令牌和证书",
+      "computer": "计算机名",
+      "user": "用户名",
+      "home": "用户目录",
+      "lang": "界面语言",
+      "region": "地区",
+      "timezone": "时区",
+      "clock": "系统时间与日期格式",
+      "os": "平台与架构",
+      "env": "环境变量白名单",
+      "product": "Windows 产品 ID",
+      "guid": "MachineGuid",
+      "serial": "BIOS、主板和磁盘序列号",
+      "capacity": "CPU、GPU、内存与显示器",
+      "network": "MAC、内网 IP、网卡和 Wi-Fi",
+      "endpoint": "模型与代理地址",
+      "browser": "浏览器资料",
+      "clipboard": "剪贴板",
+      "registry": "注册表、进程和软件",
+      "context": "会话、工具结果与附件",
+      "diagnostics": "诊断与反馈",
+      "title": "dsh-security-guard信息安全中心",
+      "launch": "打开信息安全中心",
+      "notice": "策略草稿 · 未生效",
+      "boundary": "仅演练，不读取真实资源，不拦截工具或网络。",
+      "global": "通用设置",
+      "local": "当前工作区设置",
+      "grants": "临时授权",
+      "noWorkspace": "当前会话未关联唯一工作区，工作区编辑和授权演练不可用。",
+      "save": "保存草稿",
+      "saved": "已保存至此浏览器，保护仍未接入。",
+      "dirty": "未保存",
+      "error": "草稿无效或浏览器存储不可用，已停止保存。",
+      "conflict": "其他窗口已更改草稿，请重新载入。",
+      "reload": "重新载入",
+      "discard": "放弃当前未保存的修改？",
+      "diff": "预览差异",
+      "riskHeading": "需复核的权限变化",
+      "riskPrompt": "允许将以上变更保存到演练草稿？",
+      "riskDetail": "含权限放宽、无法直接比较的变更或删除资源。拒绝会保留编辑内容。",
+      "riskAllow": "确认变更并保存草稿",
+      "riskReject": "拒绝保存",
+      "riskDenied": "未保存。修改仍留在编辑区。",
+      "riskFallback": "当前无法使用会话审批卡，请在此复核草稿。",
+      "riskRemoval": "删除后将失去这条资源规则",
+      "riskGlobal": "通用设置会影响继承这些字段的工作区。",
+      "riskLocal": "仅修改当前工作区的演练草稿。",
+      "riskHard": "禁止外发例外 → 解除本层限制",
+      "riskBefore": "保存前 → 保存后",
+      "none": "暂无差异",
+      "reset": "清空通用规则",
+      "defaults": "未设置",
+      "source": "规则来源",
+      "status": "执行状态",
+      "off": "未接入",
+      "resource": "资源",
+      "search": "搜索资源",
+      "empty": "没有匹配的资源",
+      "new": "添加资源",
+      "batch": "批量设置",
+      "apply": "修改所选",
+      "restore": "恢复继承",
+      "revert": "恢复未设置",
+      "selected": "已选",
+      "document": "文件",
+      "folder": "目录",
+      "table": "结构化数据",
+      "kind": "资源类型",
+      "name": "名称",
+      "path": "相对路径，用 / 分隔",
+      "localOnly": "名称和相对路径保存在浏览器中，请勿填入敏感信息。",
+      "remove": "移除",
+      "invalid": "输入不合法、与禁令冲突或超过限制，请检查后重试。",
+      "transfer": "脱敏模板",
+      "transferHelp": "仅导出本层对内置资源的显式设置。导入只修改草稿，与上级相同的字段恢复继承。",
+      "export": "生成模板",
+      "import": "导入草稿",
+      "review": "仅用虚构数据演练。未核实上游时不授予外发权限。",
+      "test": "前往授权演练",
+      "effective": "最终规则",
+      "example": "示例预览",
+      "mock": "模拟值，仅本次打开有效",
+      "noSample": "模拟值缺失、类型错误或没有可分享字段",
+      "noPurpose": "请在设置中选中本次外发用途并保存。",
+      "unknownTarget": "首跳为本地代理，上游未核实",
+      "unavailable": "隐藏项不可访问",
+      "readonly": "此视图只读",
+      "granted": "已模拟批准",
+      "demoA": "模拟服务 A",
+      "demoB": "模拟服务 B",
+      "proxy": "本地代理 · 上游未核实",
+      "tool": "模拟工具",
+      "reader": "本地检索",
+      "editor": "本地编辑",
+      "action": "动作",
+      "target": "接收方",
+      "purpose": "用途",
+      "duration": "有效期",
+      "once": "仅一次",
+      "task": "本次模拟任务",
+      "session": "本次模拟会话",
+      "minutes": "15 分钟",
+      "approve": "模拟批准",
+      "execute": "模拟执行",
+      "result": "模拟判定",
+      "revoke": "撤销",
+      "endTask": "结束任务",
+      "endSession": "结束会话",
+      "grantsHelp": "使用已保存的规则。动作未设置时，请先回到设置页选择该动作并保存。离开演练页后临时授权清除。",
+      "noGrants": "暂无临时授权",
+      "part": "示例选段",
+      "first": "片段一",
+      "second": "片段二",
+      "previewHint": "读取预览 · 仅演练允许时显示示例",
+      "close": "关闭",
+      "generalHint": "各工作区共用这里的设置。点资源名称编辑，勾选框用于批量修改。未设置的项目保持 dsh 原状，插件不推断权限。",
+      "tableHelp": "测试字段数组。share 为 true 的字段才可用于外发预览。",
+      "copy": "请复制或粘贴 JSON",
+      "confirmation": "请核对变更，放宽权限也仅用于演练。",
+      "clear": "清除损坏的本层草稿",
+      "checkClear": "确认清除此层的本地草稿？",
+      "denyHelp": "通常不通过，可单独模拟例外。隐藏、只读和禁止外发例外等限制仍然有效。",
+      "cancel": "取消",
+      "completed": "模拟完成，没有执行真实操作。",
+      "stale": "已忽略删除资源的旧规则，保存时将清理以下记录",
+      "saveReview": "确认保存草稿",
+      "unsavedGrant": "先保存修改，再进入演练。",
+      "check": "全部来源",
+      "elapsed": "授权已到期",
+      "blocked": "上级已禁止外发例外",
+      "field": "字段名",
+      "addField": "添加字段",
+      "share": "可进入外发预览",
+      "boolean": "布尔",
+      "number": "数字",
+      "text": "文本",
+      "date": "日期",
+      "enum": "枚举",
+      "options": "选项，以英文逗号分隔",
+      "yes": "是",
+      "no": "否",
+      "raw": "高级 JSON 编辑",
+      "mockError": "请检查字段名、类型和示例值。",
+      "previewSize": "字节",
+      "sampleKind": "测试字段类型",
+      "array": "字符串列表",
+      "listValue": "使用 JSON 字符串数组",
+      "sampleValue": "测试值",
+      "unset": "未设置",
+      "localHint": "这里只修改当前工作区。选「继承」沿用通用设置，两处都没设置时保持 dsh 原状。",
+      "resetLocal": "全部恢复继承",
+      "helpTitle": "设置选项说明",
+      "unsetHelp": "未设置时，插件不判断允许或拒绝，也不提供临时授权。",
+      "needView": "请先为这项资源选择「可见内容」。",
+      "noSendDemo": "此类凭据或设备标识不支持外发演练。",
+      "purposeEmpty": "未选择用途",
+      "hardOn": "已禁止例外",
+      "hardOff": "未禁止例外",
+      "viewOptions": "可见内容选项",
+      "allowHelp": "演练时直接通过，仍受可见内容和外发条件限制。",
+      "askHelp": "需要先在「临时授权」中模拟批准。",
+      "purposeHint": "用途说明",
+      "chooseBatch": "请选择操作结果",
+      "inheritedValue": "继承通用设置",
+      "currentValue": "本页选择",
+      "fieldLabel": "设置项",
+      "workspaceHelp": "正在处理的项目文件，例如源码、说明和测试文件。",
+      "docsHelp": "工作区之外的个人文档，例如论文和笔记。",
+      "historyHelp": "提交记录、作者信息和旧版本中的文件内容。",
+      "othersHelp": "其他工作区里的文件和目录。",
+      "configHelp": "用于测试的配置副本，例如替换了口令的环境配置。",
+      "secretsHelp": "用于登录或验证身份的密钥、访问令牌和证书。",
+      "computerHelp": "系统显示的这台电脑的名称。",
+      "userHelp": "操作系统的登录名，可能出现在路径和日志里。",
+      "homeHelp": "个人文件所在的目录路径，可能包含用户名。",
+      "langHelp": "应用界面使用的语言，例如简体中文。",
+      "regionHelp": "系统的地区设置，影响数字、日期等显示格式。",
+      "timezoneHelp": "本地时间相对于世界时的偏移。",
+      "clockHelp": "程序看到的日期、时间及其显示方式。",
+      "osHelp": "操作系统类型与处理器架构，例如 Windows 和 x64。",
+      "envHelp": "启动工具时传入的变量名和变量值。",
+      "productHelp": "Windows 显示的产品标识。请勿填写激活密钥。",
+      "guidHelp": "Windows 为这次系统安装生成的标识。",
+      "serialHelp": "可用于识别具体硬件的厂商编号。",
+      "capacityHelp": "处理器、显卡、内存容量和屏幕规格等硬件信息。",
+      "networkHelp": "网络接口、局域网地址及无线网络名称。",
+      "endpointHelp": "连接模型服务或代理时使用的地址。请勿填写带密钥的网址。",
+      "browserHelp": "浏览器中的访问记录、站点数据和登录状态。",
+      "clipboardHelp": "最近复制的文字、路径或其他内容。",
+      "registryHelp": "系统配置、正在运行的程序和已安装的软件清单。",
+      "contextHelp": "可能随模型请求发送的对话、工具输出和附件。",
+      "diagnosticsHelp": "错误报告、日志片段和用户提交的反馈内容。",
+      "customHelp": "你添加的演练对象。填写路径不会访问磁盘。",
+      "REALHelp": "用占位符代表原文，不读取本机内容。",
+      "LOCKEDHelp": "读取设为允许时，仍需先询问。",
+      "MOCKHelp": "使用你填写的示例值，只读。",
+      "EMPTYHelp": "返回空字符串或空列表，只读。",
+      "HIDDENHelp": "不显示资源，四项动作均拒绝。",
+      "MINIMALHelp": "用占位符代表摘要，只读。",
+      "ISOLATEDHelp": "用占位符表示隔离副本，不创建真实沙箱。",
+      "viewHelp": "读取或外发时，用什么内容做演练？",
+      "listHelp": "能否列出名称？列出文件名不会读取正文。",
+      "readHelp": "能否在本地查看内容？读取和外发分开设置。",
+      "writeHelp": "能否新增或修改内容？演练不会写入磁盘。",
+      "sendHelp": "能否把内容发给模型或其他服务？还需选择用途。",
+      "hardHelp": "勾选后拒绝外发，临时授权也不能放行。",
+      "purposesHelp": "勾选可以演练的用途。未选择用途时不能模拟外发。",
+      "inferHelp": "用于回答本次请求。",
+      "indexHelp": "在远端建立可检索的索引。",
+      "syncHelp": "在设备或服务间同步内容。",
+      "diagnoseHelp": "分析故障原因。",
+      "improveHelp": "分析使用情况以改进产品。",
+      "trainHelp": "将内容用作模型训练数据。",
+      "filterHint": "按已保存的规则来源筛选，保存后更新列表。",
+      "needsPurpose": "还需选择外发用途。",
+      "excludePurposes": "本工作区未选用途，不能模拟外发。选「继承」可重新使用通用设置。",
+      "unsetPurpose": "清除用途"
+    },
+    "en": {
+      "all": "All categories",
+      "sys": "System",
+      "device": "Devices",
+      "file": "Files",
+      "net": "Network",
+      "app": "Apps",
+      "custom": "Custom",
+      "out": "Outbound",
+      "REAL": "Real",
+      "LOCKED": "Locked",
+      "MOCK": "Mock",
+      "HIDDEN": "Hidden",
+      "EMPTY": "Empty",
+      "MINIMAL": "Minimal",
+      "ISOLATED": "Isolated",
+      "view": "Visibility",
+      "list": "List",
+      "read": "Read",
+      "write": "Write",
+      "send": "Send",
+      "allow": "Allow",
+      "ask": "Ask",
+      "deny": "Deny",
+      "inherit": "Inherit",
+      "hard": "Block all outbound exceptions",
+      "purposes": "Outbound purposes",
+      "infer": "Inference",
+      "index": "Cloud index",
+      "sync": "Sync",
+      "diagnose": "Diagnostics",
+      "improve": "Improvement",
+      "train": "Training",
+      "workspace": "Workspace files",
+      "docs": "Documents",
+      "history": "Git history",
+      "others": "Other projects",
+      "config": "Environment copy",
+      "secrets": "Keys, tokens and certificates",
+      "computer": "Computer name",
+      "user": "User name",
+      "home": "Home",
+      "lang": "Language",
+      "region": "Region",
+      "timezone": "Time zone",
+      "clock": "System clock and date format",
+      "os": "OS and architecture",
+      "env": "Environment allowlist",
+      "product": "Windows product ID",
+      "guid": "MachineGuid",
+      "serial": "Hardware serials",
+      "capacity": "Hardware capabilities",
+      "network": "Network identifiers",
+      "endpoint": "Models and proxies",
+      "browser": "Browser profile",
+      "clipboard": "Clipboard",
+      "registry": "Registry, processes and apps",
+      "context": "Session, tools and attachments",
+      "diagnostics": "Diagnostics and feedback",
+      "title": "dsh-security-guard",
+      "launch": "Open security settings",
+      "notice": "Draft · Not enforced",
+      "boundary": "Simulation only. No resource access, tool interception or network blocking.",
+      "global": "General",
+      "local": "Workspace",
+      "grants": "Temporary grants",
+      "noWorkspace": "No unique workspace. Workspace editing and grants are unavailable.",
+      "save": "Save draft",
+      "saved": "Saved in this browser. Enforcement is unavailable.",
+      "dirty": "Unsaved",
+      "error": "Invalid draft or browser storage unavailable. Saving stopped.",
+      "conflict": "Draft changed elsewhere. Reload it before saving.",
+      "reload": "Reload",
+      "discard": "Discard unsaved changes?",
+      "diff": "Review changes",
+      "riskHeading": "Access changes requiring review",
+      "riskPrompt": "Save these access changes to the simulation draft?",
+      "riskDetail": "Includes wider access, incomparable changes or resource removal. Reject to keep editing.",
+      "riskAllow": "Accept changes and save draft",
+      "riskReject": "Reject save",
+      "riskDenied": "Nothing saved. Your edits are still here.",
+      "riskFallback": "Session approval card unavailable. Review the draft here.",
+      "riskRemoval": "Removing this resource also removes its rule",
+      "riskGlobal": "General changes affect workspaces inheriting these fields.",
+      "riskLocal": "Only this workspace’s simulation draft will change.",
+      "riskHard": "Transfer ban → restriction removed",
+      "riskBefore": "Before → after",
+      "none": "No changes",
+      "reset": "Clear general rules",
+      "defaults": "Not set",
+      "source": "Rule source",
+      "status": "Status",
+      "off": "Not connected",
+      "resource": "Resource",
+      "search": "Search resources",
+      "empty": "No matching resources",
+      "new": "Add resource",
+      "batch": "Batch edit",
+      "apply": "Update selected",
+      "restore": "Restore inheritance",
+      "revert": "Clear this rule",
+      "selected": "Selected",
+      "document": "File",
+      "folder": "Folder",
+      "table": "Structured data",
+      "kind": "Resource type",
+      "name": "Name",
+      "path": "Relative path, separated by /",
+      "localOnly": "Names and relative paths stay in browser storage. Avoid sensitive information.",
+      "remove": "Remove",
+      "invalid": "Invalid input, protected rule conflict or size limit exceeded.",
+      "transfer": "Sanitized template",
+      "transferHelp": "Exports explicit settings for built-ins in this layer. Import edits the draft and restores inheritance for fields matching the parent.",
+      "export": "Generate template",
+      "import": "Import draft",
+      "review": "Use fictional data. Unverified destinations cannot receive grants.",
+      "test": "Simulate request",
+      "effective": "Final rule",
+      "example": "Sample preview",
+      "mock": "Mock value, kept while open",
+      "noSample": "Missing or invalid mock data, or no shareable fields",
+      "noPurpose": "Select this transfer purpose in settings and save.",
+      "unknownTarget": "Local proxy, upstream unverified",
+      "unavailable": "Hidden resource unavailable",
+      "readonly": "Read-only view",
+      "granted": "Simulated grant",
+      "demoA": "Demo service A",
+      "demoB": "Demo service B",
+      "proxy": "Local proxy · unverified",
+      "tool": "Mock tool",
+      "reader": "Local search",
+      "editor": "Local editor",
+      "action": "Action",
+      "target": "Recipient",
+      "purpose": "Purpose",
+      "duration": "Duration",
+      "once": "Once",
+      "task": "Simulated task",
+      "session": "Simulated session",
+      "minutes": "15 minutes",
+      "approve": "Simulate approval",
+      "execute": "Simulate request",
+      "result": "Decision",
+      "revoke": "Revoke",
+      "endTask": "End task",
+      "endSession": "End session",
+      "grantsHelp": "Uses saved rules. Set and save an action before testing it. Leaving this tab clears temporary grants.",
+      "noGrants": "No active grants",
+      "part": "Sample excerpt",
+      "first": "Excerpt 1",
+      "second": "Excerpt 2",
+      "previewHint": "Read preview · Sample shown only for allowed reads",
+      "close": "Close",
+      "generalHint": "These settings apply across workspaces. Select a name to edit or check rows for batch edits. Unset fields leave DSH unchanged.",
+      "tableHelp": "Sample field array. Only fields with share set to true appear in outbound previews.",
+      "copy": "Copy or paste JSON",
+      "confirmation": "Review changes. Expanded access applies to simulation only.",
+      "clear": "Clear invalid layer draft",
+      "checkClear": "Remove this local draft?",
+      "denyHelp": "Normally blocked. A temporary exception cannot override hidden items, read-only views or a transfer ban.",
+      "cancel": "Cancel",
+      "completed": "Simulation complete. No live action was taken.",
+      "stale": "Obsolete overrides ignored. Saving will remove these records",
+      "saveReview": "Confirm save",
+      "unsavedGrant": "Save your changes before simulating.",
+      "check": "All sources",
+      "elapsed": "Grant expired",
+      "blocked": "General settings block transfer exceptions",
+      "field": "Field name",
+      "addField": "Add field",
+      "share": "Include in outbound preview",
+      "boolean": "Boolean",
+      "number": "Number",
+      "text": "Text",
+      "date": "Date",
+      "enum": "Enumeration",
+      "options": "Comma-separated options",
+      "yes": "Yes",
+      "no": "No",
+      "raw": "Edit JSON",
+      "mockError": "Check field names, types and values.",
+      "previewSize": "bytes",
+      "sampleKind": "Sample field type",
+      "array": "String list",
+      "listValue": "Use a JSON string array",
+      "sampleValue": "Test value",
+      "unset": "Not set",
+      "localHint": "Changes apply only here. Inherit uses the general setting. If both are unset, DSH stays unchanged.",
+      "resetLocal": "Inherit all rules",
+      "helpTitle": "Setting guide",
+      "unsetHelp": "Unset actions have no decision or temporary approval.",
+      "needView": "Choose a content view for this resource first.",
+      "noSendDemo": "Transfer simulation is unavailable for credentials and unique device identifiers.",
+      "purposeEmpty": "None selected",
+      "hardOn": "Exceptions blocked",
+      "hardOff": "Exceptions not blocked",
+      "viewOptions": "Content views",
+      "allowHelp": "Proceed if the view and transfer conditions allow it.",
+      "askHelp": "Simulate approval under Temporary grants first.",
+      "purposeHint": "Purpose guide",
+      "chooseBatch": "Choose a setting",
+      "inheritedValue": "Inherit general settings",
+      "currentValue": "Selection",
+      "fieldLabel": "Setting",
+      "workspaceHelp": "Files in this project, such as source code, notes and tests.",
+      "docsHelp": "Personal documents outside this project, such as papers and notes.",
+      "historyHelp": "Commit messages, authors and previous versions of files.",
+      "othersHelp": "Files and directories in other projects.",
+      "configHelp": "A test copy of configuration data with placeholder credentials.",
+      "secretsHelp": "Keys, access tokens and certificates used for authentication.",
+      "computerHelp": "The name the operating system uses for this computer.",
+      "userHelp": "The login name that may appear in paths and logs.",
+      "homeHelp": "The home directory path, which can include a login name.",
+      "langHelp": "The language used for menus and messages.",
+      "regionHelp": "Regional settings used to format numbers and dates.",
+      "timezoneHelp": "The local time zone and its offset from UTC.",
+      "clockHelp": "The date, time and format visible to an application.",
+      "osHelp": "The operating system and architecture, such as Windows and x64.",
+      "envHelp": "Names and values passed to a tool through its environment.",
+      "productHelp": "The Windows product identifier. Never enter an activation key.",
+      "guidHelp": "The identifier Windows creates for this installation.",
+      "serialHelp": "Manufacturer identifiers for individual hardware components.",
+      "capacityHelp": "Hardware capabilities such as memory size and display resolution.",
+      "networkHelp": "Network interfaces, local addresses and wireless network names.",
+      "endpointHelp": "Addresses used to reach models or proxies. Omit credentials.",
+      "browserHelp": "Browsing history, site data and sign-in state.",
+      "clipboardHelp": "Recently copied text, paths or other content.",
+      "registryHelp": "System settings, running processes and installed software.",
+      "contextHelp": "Messages, tool output and attachments that may go to a model.",
+      "diagnosticsHelp": "Error reports, log excerpts and feedback.",
+      "customHelp": "An item you added for simulation. Paths do not access the disk.",
+      "REALHelp": "Use a placeholder for original content. No local data is read.",
+      "LOCKEDHelp": "An allowed read still requires approval.",
+      "MOCKHelp": "Use the sample you enter. Read only.",
+      "EMPTYHelp": "Return an empty string or list. Read only.",
+      "HIDDENHelp": "Hide the resource and deny all four actions.",
+      "MINIMALHelp": "Use a summary placeholder. Read only.",
+      "ISOLATEDHelp": "Represent a separate copy without creating a sandbox.",
+      "viewHelp": "Which sample should a read or transfer use?",
+      "listHelp": "Can the tool list names without reading content?",
+      "readHelp": "Can the tool read content locally? Sharing is separate.",
+      "writeHelp": "Can the tool create or edit content? No files are changed.",
+      "sendHelp": "Can content go to a model or service? Select a purpose too.",
+      "hardHelp": "Block transfers even with temporary approval.",
+      "purposesHelp": "Select eligible reasons for sharing. Transfers need a purpose.",
+      "inferHelp": "Answer this request.",
+      "indexHelp": "Build a searchable remote index.",
+      "syncHelp": "Sync data between devices or services.",
+      "diagnoseHelp": "Investigate a problem.",
+      "improveHelp": "Analyze usage to improve the product.",
+      "trainHelp": "Use content as model training data.",
+      "filterHint": "The source filter uses saved rules and updates after saving.",
+      "needsPurpose": "Choose a purpose before testing a transfer.",
+      "excludePurposes": "No purposes allowed here. Inherit to restore general settings.",
+      "unsetPurpose": "Clear purposes"
+    }
+  };
+
+  // src/style.css
+  var style_default = ".pg-dialog,.pg-root {color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-module-platform,Canvas);text-align:start;font:normal 13px/1.55 system-ui,sans-serif;white-space:normal}\n.pg-dialog{width:min(1160px,95vw);max-height:90dvh;margin:auto;padding:0;border:1px solid var(--dsw-alias-border-l3);border-radius:18px;overflow:auto}\n.pg-dialog::backdrop{background:color-mix(in srgb,CanvasText 24%,transparent)}\n.pg-root{--edge:var(--dsw-alias-border-l3);--brand:var(--dsw-alias-brand-primary);--soft:var(--dsw-alias-interactive-bg-hover);container-type:inline-size;min-width:0;padding:16px;border-radius:14px}\n.pg-root *{box-sizing:border-box}.pg-root strong{font-weight:650}.pg-root p,.pg-root small,.pg-root th{color:var(--dsw-alias-label-secondary);font-size:12px}.pg-root p{margin:6px 0 12px}\n.pg-root .pg-line,.pg-root label{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.pg-root .pg-line{margin:9px 0}.pg-root .pg-head{margin-top:0;gap:12px}.pg-head strong{font-size:18px}.pg-head b,.pg-root td[data-state=allow]{color:var(--brand)}.pg-head button{margin-inline-start:auto;font-size:18px}.pg-grow{flex:1}\n.pg-root input:not([type=checkbox]),.pg-root select,.pg-root textarea,.pg-root .pg-btn{font:inherit;color:inherit;min-height:32px;background:transparent;border:1px solid var(--edge);border-radius:8px;padding:4px 9px;max-width:100%}\n.pg-root input[type=checkbox]{accent-color:var(--brand);width:15px;height:15px;margin:0}.pg-root select option{background:var(--dsw-alias-bg-module-platform,Canvas)}.pg-root .pg-btn,.pg-root select,.pg-root tr{cursor:pointer}.pg-root :disabled{opacity:.52;cursor:default}\n.pg-root .pg-btn:hover:not(:disabled),.pg-root tbody tr:hover,.pg-root tr[data-selected=true]{background:var(--soft)}.pg-root button.pg-active:not(:disabled){background:var(--brand);border-color:var(--brand);color:var(--dsw-alias-label-primary-foreground)}.pg-root :focus-visible{outline:2px solid var(--brand);outline-offset:1px}\n.pg-root .pg-review{border-inline-start:3px solid var(--brand);padding-inline-start:12px;margin-block:12px;min-width:0}\n.pg-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(335px,34%);gap:14px}.pg-scroll,.pg-root aside,.pg-root .pg-box{border:1px solid var(--edge);border-radius:12px;min-width:0}.pg-root aside,.pg-root .pg-box{padding:12px;overflow-wrap:anywhere}.pg-scroll{overflow:auto;max-height:54vh}\n.pg-root table{border-collapse:separate;border-spacing:0;width:100%;font:inherit}.pg-root td,.pg-root th{border-bottom:1px solid var(--edge);text-align:start;padding:8px 7px;white-space:nowrap}.pg-root th{position:sticky;top:0;background:var(--dsw-alias-bg-module-platform,Canvas);z-index:1}.pg-root td label{display:inline-flex;vertical-align:middle}.pg-root button.pg-name{border:0;min-height:26px;text-align:start;max-width:200px;white-space:normal;overflow-wrap:anywhere}.pg-root tr[data-selected=true] .pg-name{font-weight:650;color:var(--brand)}\n.pg-root .pg-guide{padding:0 12px}.pg-guide summary{font-weight:600;color:var(--brand)}.pg-guide dl{margin:6px 0 12px}.pg-guide dl>div{display:grid;grid-template-columns:minmax(78px,22%) 1fr;gap:8px;padding:4px 0}.pg-guide dd{margin:0;color:var(--dsw-alias-label-secondary)}\n.pg-root td[data-state=unset],.pg-root .pg-columns{color:var(--dsw-alias-label-secondary);font-size:12px}.pg-root .pg-columns span:last-child{text-align:end}\n.pg-root .pg-setting{border-top:1px solid var(--edge);padding:7px 0}.pg-setting small{display:block;margin-top:3px}.pg-root .pg-rule{display:grid;align-items:center;grid-template-columns:1fr minmax(105px,2.3fr) 1fr;gap:5px}.pg-root .pg-rule select{min-width:0;width:100%}.pg-rule b{text-align:end;font-size:12px}.pg-root fieldset{margin:10px 0;border:1px solid var(--edge);border-radius:9px;display:flex;flex-wrap:wrap;gap:9px;min-width:0}.pg-root legend{padding:0 4px}.pg-root textarea{display:block;width:100%;resize:vertical}.pg-root pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:var(--soft);border-radius:8px;padding:9px;margin:7px 0}\n@container (max-width:890px){.pg-layout{grid-template-columns:minmax(0,1fr)}.pg-scroll{max-height:29vh}.pg-root .pg-head strong{font-size:16px}}\n.pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}\n";
+
+  // src/client.jsx
+  var id = "dsh-privacy-guard";
+  var globalKey = id + ":draft:1";
+  var sampleTable = JSON.stringify([
+    { name: "customer", type: "text", view: "MOCK", value: "Demo", share: true },
+    { name: "amount", type: "number", view: "MOCK", value: 1200, share: false },
+    { name: "token", type: "text", view: "HIDDEN" }
+  ], null, 2);
+  function load(key) {
+    let target = globalKey;
+    try {
+      const raw = localStorage.getItem(target);
+      const common = raw === null ? blank() : validate(JSON.parse(raw));
+      target = key;
+      const text = key === globalKey ? raw : localStorage.getItem(key);
+      const { draft, stale } = key === globalKey ? { draft: common } : loadWorkspace(text === null ? blank() : JSON.parse(text), common);
+      return { raw, common, text, draft, stale };
+    } catch {
+      return { failed: target };
+    }
+  }
+  var nameOf = (item, t) => item.title || t(item.id);
+  function format(value, t, missing = "unset") {
+    if (Array.isArray(value)) return value.map((k) => t(k)).join(" · ") || t("purposeEmpty");
+    if (typeof value === "boolean") return t(value ? "hardOn" : "hardOff");
+    return t(value ?? missing);
+  }
+  window.__ModuleLoader__.load({
+    id,
+    factory(require2) {
+      const React = require2("react");
+      const { useState, useEffect, useRef, useSyncExternalStore } = React;
+      function Pick({ t, options, value, set, label, disabled, empty }) {
+        return /* @__PURE__ */ React.createElement("select", { "aria-label": label, value: value ?? "", disabled, onChange: (e) => set(e.target.value || void 0) }, empty && /* @__PURE__ */ React.createElement("option", { value: "" }, empty), options.map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, t(k))));
+      }
+      function Button({ children, active, ...props }) {
+        return /* @__PURE__ */ React.createElement("button", { type: "button", className: active ? "pg-btn pg-active" : "pg-btn", ...props }, children);
+      }
+      function SampleFields({ t, mock, setMock }) {
+        let rows;
+        try {
+          rows = JSON.parse(mock);
+          if (!Array.isArray(rows) || rows.length > 32 || !rows.every((row) => row && typeof row.name === "string" && ["MOCK", "EMPTY", "HIDDEN"].includes(row.view))) return null;
+        } catch {
+          return null;
+        }
+        const save = (next) => setMock(JSON.stringify(next, null, 2));
+        function editRow(i, changes) {
+          save(rows.map((r, j) => i === j ? { ...r, ...changes } : r));
+        }
+        return /* @__PURE__ */ React.createElement("div", { className: "pg-samples" }, rows.map((row, i) => {
+          const type = row.type === "list" ? "array" : row.type || "text";
+          const options = Array.isArray(row.options) ? row.options.filter((o) => typeof o === "string") : [];
+          const value = ["string", "boolean", "number"].includes(typeof row.value) ? String(row.value) : "";
+          return /* @__PURE__ */ React.createElement("fieldset", { key: i }, /* @__PURE__ */ React.createElement("legend", null, i + 1), /* @__PURE__ */ React.createElement("input", { value: row.name, "aria-label": t("field"), placeholder: t("field"), maxLength: 40, onChange: (e) => editRow(i, { name: e.target.value }) }), /* @__PURE__ */ React.createElement(Pick, { t, label: t("view"), options: ["MOCK", "EMPTY", "HIDDEN"], value: row.view, set: (view) => editRow(i, { view, share: false, value: void 0 }) }), row.view !== "HIDDEN" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Pick, { t, label: t("sampleKind"), options: ["text", "number", "boolean", "date", "enum", "array"], value: type, set: (k) => editRow(i, { type: k === "array" ? "list" : k, value: k === "boolean" ? false : k === "array" ? [] : "", share: false }) }), row.view === "MOCK" && (type === "boolean" ? /* @__PURE__ */ React.createElement(Pick, { t, label: t("sampleValue"), options: ["yes", "no"], value: row.value === true ? "yes" : "no", set: (v) => editRow(i, { value: v === "yes" }) }) : type === "enum" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("input", { "aria-label": t("options"), placeholder: t("options"), value: options.join(","), onChange: (e) => editRow(i, { options: e.target.value.split(","), value: void 0 }) }), /* @__PURE__ */ React.createElement("select", { "aria-label": t("sampleValue"), value, onChange: (e) => editRow(i, { value: e.target.value }) }, /* @__PURE__ */ React.createElement("option", { value: "" }, "—"), options.map((o, j) => /* @__PURE__ */ React.createElement("option", { key: j, value: o }, o)))) : type === "array" ? /* @__PURE__ */ React.createElement("small", null, t("listValue")) : /* @__PURE__ */ React.createElement("input", { "aria-label": t("sampleValue"), type: type === "number" || type === "date" ? type : "text", placeholder: t("sampleValue"), value, maxLength: 512, onChange: (e) => editRow(i, { value: type === "number" && e.target.value !== "" ? Number(e.target.value) : e.target.value }) })), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: row.share === true, onChange: (e) => editRow(i, { share: e.target.checked }) }), t("share"))), /* @__PURE__ */ React.createElement(Button, { onClick: () => save(rows.filter((_, j) => i !== j)) }, t("remove")));
+        }), /* @__PURE__ */ React.createElement(Button, { disabled: rows.length >= 32, onClick: () => save([...rows, { name: "", type: "text", view: "MOCK", value: "", share: false }]) }, t("addField")));
+      }
+      function Editor({ t, item, parent, rule, result, patch, restore, mock, setMock, test, remove, local }) {
+        const fixed = noSendDemo(item.id);
+        const purposes = result.purposes ?? [];
+        return /* @__PURE__ */ React.createElement("aside", null, /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement("strong", null, nameOf(item, t)), /* @__PURE__ */ React.createElement("small", null, item.kind && t(item.kind), " ", item.path)), /* @__PURE__ */ React.createElement("p", null, t((item.kind ? "custom" : item.id) + "Help")), /* @__PURE__ */ React.createElement("div", { className: "pg-rule pg-columns" }, /* @__PURE__ */ React.createElement("span", null, t("fieldLabel")), /* @__PURE__ */ React.createElement("span", null, t("currentValue")), /* @__PURE__ */ React.createElement("span", null, t("effective"))), ["view", ...actions].map((k) => {
+          const disabled = k === "send" && (fixed || result.hard);
+          return /* @__PURE__ */ React.createElement("div", { key: k, className: "pg-setting" }, /* @__PURE__ */ React.createElement("label", { className: "pg-rule" }, /* @__PURE__ */ React.createElement("span", null, t(k)), /* @__PURE__ */ React.createElement(
+            Pick,
+            {
+              t,
+              label: t(k),
+              disabled,
+              options: k === "view" ? modes : choices,
+              value: rule[k],
+              empty: local ? t("inherit") + " · " + format(parent[k], t) : t("unset"),
+              set: (v) => patch(k, v)
+            }
+          ), /* @__PURE__ */ React.createElement("b", null, format(result[k], t))), /* @__PURE__ */ React.createElement("small", null, t(k === "send" && fixed ? "noSendDemo" : k + "Help")), (k === "read" || k === "send") && !disabled && result[k] && result[k] !== "deny" && !result.view && /* @__PURE__ */ React.createElement("small", null, t("needView")), k === "send" && !disabled && result.send && result.send !== "deny" && !purposes.length && /* @__PURE__ */ React.createElement("small", null, t("needsPurpose")), k === "view" && result.view && /* @__PURE__ */ React.createElement("small", null, t(result.view), " · ", t(result.view + "Help")));
+        }), !fixed && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", disabled: !!parent.hard, checked: !!result.hard, onChange: (e) => patch("hard", e.target.checked || void 0) }), t("hard")), /* @__PURE__ */ React.createElement("small", null, t(parent.hard ? "blocked" : "hardHelp")), /* @__PURE__ */ React.createElement("fieldset", { disabled: !!result.hard }, /* @__PURE__ */ React.createElement("legend", null, t("purposes"), " · ", format(result.purposes, t)), /* @__PURE__ */ React.createElement("small", null, t(local && rule.purposes?.length === 0 ? "excludePurposes" : "purposesHelp")), uses.map((u) => /* @__PURE__ */ React.createElement("label", { key: u, title: t(u + "Help") }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: purposes.includes(u), onChange: (e) => patch("purposes", togglePurpose(purposes, parent.purposes, u, e.target.checked)) }), t(u))), rule.purposes && /* @__PURE__ */ React.createElement(Button, { onClick: () => patch("purposes", void 0) }, t(local ? "inherit" : "unsetPurpose")))), result.view === "MOCK" && /* @__PURE__ */ React.createElement("div", { className: "pg-stack" }, t("mock"), item.kind === "table" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t("tableHelp")), /* @__PURE__ */ React.createElement(SampleFields, { ...{ t, mock, setMock } }), sampleOf(item, result, mock) === null && /* @__PURE__ */ React.createElement("p", { role: "alert" }, t("mockError")), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, t("raw")), /* @__PURE__ */ React.createElement("textarea", { "aria-label": t("raw"), rows: 10, maxLength: 8192, value: mock, onChange: (e) => setMock(e.target.value) }))) : /* @__PURE__ */ React.createElement("textarea", { "aria-label": t("mock"), rows: 2, maxLength: 8192, value: mock, onChange: (e) => setMock(e.target.value) })), /* @__PURE__ */ React.createElement("small", null, t("previewHint")), /* @__PURE__ */ React.createElement("pre", null, result.read === "allow" ? !result.view ? t("needView") : sampleOf(item, result, mock) ?? t("noSample") : format(result.read, t)), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: restore }, t(local ? "restore" : "revert")), test && /* @__PURE__ */ React.createElement(Button, { onClick: test }, t("test")), remove && /* @__PURE__ */ React.createElement(Button, { onClick: remove }, t("remove"))));
+      }
+      function SettingGuide({ t }) {
+        const describe = (keys2) => /* @__PURE__ */ React.createElement("dl", null, keys2.map((k) => /* @__PURE__ */ React.createElement("div", { key: k }, /* @__PURE__ */ React.createElement("dt", null, t(k)), /* @__PURE__ */ React.createElement("dd", null, t(k + "Help")))));
+        return /* @__PURE__ */ React.createElement("details", { className: "pg-guide pg-box" }, /* @__PURE__ */ React.createElement("summary", null, t("helpTitle")), describe(["unset", ...choices]), /* @__PURE__ */ React.createElement("strong", null, t("viewOptions")), describe(modes), /* @__PURE__ */ React.createElement("strong", null, t("purposeHint")), describe(uses));
+      }
+      function Grants({ t, items, item, select, result, mock, space }) {
+        const [q, set] = useState({ tool: "reader", action: "read", target: "proxy", purpose: "infer", part: "first", duration: "once" });
+        const [grants, update] = useState([]);
+        const [receipt, show] = useState(null);
+        useEffect(() => {
+          const timer = setInterval(() => update((old) => old.some((g) => g.until <= Date.now()) ? expire(old, null) : old), 1e3);
+          return () => clearInterval(timer);
+        }, []);
+        const outbound = q.action === "send";
+        const query = {
+          workspace: space,
+          task: "demo",
+          id: item.id,
+          tool: q.tool,
+          action: q.action,
+          target: outbound ? q.target : null,
+          purpose: outbound ? q.purpose : null,
+          part: outbound ? q.part : null
+        };
+        const sample = sampleOf(item, result, mock, outbound);
+        const decision2 = decide(result, query, sample, grants);
+        const eligible = ["deny", "ask"].includes(decision2);
+        function run() {
+          const d = decide(result, query, sample, grants);
+          const used = grants.find((g) => g.key === grantKey(query));
+          if (used?.duration === "once") update(expire(grants, used.key));
+          show(["allow", "granted"].includes(d) ? "completed" : d);
+        }
+        const control = (key, options) => /* @__PURE__ */ React.createElement("label", null, t(key), /* @__PURE__ */ React.createElement(Pick, { t, label: t(key), options, value: q[key], set: (v) => {
+          show(null);
+          set({ ...q, [key]: v });
+        } }));
+        return /* @__PURE__ */ React.createElement("section", { className: "pg-grants" }, /* @__PURE__ */ React.createElement("p", null, t("grantsHelp")), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement("label", null, t("resource"), /* @__PURE__ */ React.createElement("select", { value: item.id, onChange: (e) => {
+          select(e.target.value);
+          show(null);
+        } }, items.map((x) => /* @__PURE__ */ React.createElement("option", { key: x.id, value: x.id }, nameOf(x, t))))), control("tool", ["reader", "editor"]), control("action", actions), outbound && /* @__PURE__ */ React.createElement(React.Fragment, null, control("target", ["proxy", "demoA", "demoB"]), control("purpose", uses), control("part", ["first", "second"])), control("duration", Object.keys(durations))), /* @__PURE__ */ React.createElement("p", null, t("review"), " ", t("denyHelp")), /* @__PURE__ */ React.createElement("div", { className: "pg-box" }, /* @__PURE__ */ React.createElement("strong", null, t("result"), " · ", t(decision2)), decision2 === "unset" && /* @__PURE__ */ React.createElement("p", null, t("unsetHelp")), outbound && eligible && /* @__PURE__ */ React.createElement("pre", null, t(q.target), " · ", t(q.purpose), " · ", t(q.part), " · ", new TextEncoder().encode(sample).length, " ", t("previewSize"), " · ", sample), ["allow", "granted"].includes(decision2) && ["read", "send"].includes(q.action) && /* @__PURE__ */ React.createElement("pre", null, sample), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { disabled: !eligible, onClick: () => {
+          const grant = issue(result, query, sample, q.duration);
+          if (grant) {
+            update([...expire(grants, grant.key), grant]);
+            show(null);
+          }
+        } }, t("approve")), /* @__PURE__ */ React.createElement(Button, { disabled: decision2 === "unset", active: true, onClick: run }, t("execute")), /* @__PURE__ */ React.createElement("span", { role: "status" }, receipt && t(receipt)))), /* @__PURE__ */ React.createElement("h3", null, t("grants"), " · ", grants.length), !grants.length && /* @__PURE__ */ React.createElement("p", null, t("noGrants")), grants.map((g) => /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box", key: g.key }, /* @__PURE__ */ React.createElement("strong", null, nameOf(items.find((x) => x.id === g.q.id), t)), [g.q.tool, g.q.action, g.q.target, g.q.purpose, g.q.part, g.duration].filter(Boolean).map((k) => t(k)).join(" · "), Number.isFinite(g.until) && new Date(g.until).toLocaleTimeString(), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+          update(expire(grants, g.key));
+          show(null);
+        } }, t("revoke")))), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, ["task", "session"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, onClick: () => {
+          update(expire(grants, k));
+          show(null);
+        } }, t(k === "task" ? "endTask" : "endSession")))));
+      }
+      const reviewSlot = "privacy-guard.review";
+      function ScopedReview({ sessionId, expectedSession, request, backup, renderFactorySlot }) {
+        if (!sessionId || sessionId !== expectedSession) return backup;
+        return renderFactorySlot("conversation.approval.card", request, { fallback: backup });
+      }
+      let sequence = 0;
+      function Review({ t, session, renderFactorySlot, subject, local, allow, reject }) {
+        const [requestKey] = useState(() => id + ":review:" + ++sequence);
+        const current = useRef(null);
+        React.useLayoutEffect(() => {
+          const answer = decision(allow, reject);
+          current.current = answer;
+          return answer.cancel;
+        }, [requestKey]);
+        const request = {
+          requestKey,
+          subject: { name: subject },
+          title: t("riskPrompt"),
+          description: t(local ? "riskLocal" : "riskGlobal") + " " + t("riskDetail"),
+          allowLabel: t("riskAllow"),
+          canAnswer: () => current.current?.canAnswer() === true,
+          onAllow: async () => current.current?.onAllow(),
+          onReject: async () => current.current?.onReject()
+        };
+        const backup = /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("strong", null, subject), " · ", /* @__PURE__ */ React.createElement("small", null, t("riskFallback")), /* @__PURE__ */ React.createElement("p", null, request.title, " ", request.description), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: request.onReject }, t("riskReject")), /* @__PURE__ */ React.createElement(Button, { active: true, onClick: request.onAllow }, request.allowLabel)));
+        return session && renderFactorySlot ? renderFactorySlot(reviewSlot, { expectedSession: session, request, backup }, { fallback: backup }) : backup;
+      }
+      function Center({ t, space, onClose, session, renderFactorySlot }) {
+        const diff = useRef(null);
+        const [revision, bump] = useState(0);
+        const [tab, switchTab] = useState("global");
+        const local = tab !== "global";
+        const key = local ? globalKey + ":" + encodeURIComponent(space.workspaceId) : globalKey;
+        const [saved, baseline] = useState(() => load(globalKey));
+        const [draft, setDraft] = useState(saved.draft);
+        const [notice, notify] = useState(null);
+        const [conflict, setConflict] = useState(false);
+        const message = conflict ? "conflict" : notice;
+        const [active, select] = useState("workspace");
+        const [checked, check2] = useState([]);
+        const [category, filter] = useState("all");
+        const [source, scope] = useState("check");
+        const [search, find] = useState("");
+        const [panel, open] = useState("");
+        React.useLayoutEffect(() => {
+          if (panel === "diff") diff.current?.focus();
+        }, [panel]);
+        const [text, edit] = useState("");
+        const [mocks, store] = useState({});
+        useEffect(() => {
+          const externalChange = (e) => {
+            if (e.key === null || e.key === key || e.key === globalKey) setConflict(true);
+          };
+          window.addEventListener("storage", externalChange);
+          return () => window.removeEventListener("storage", externalChange);
+        }, [key]);
+        const [action, choose] = useState("send");
+        const [value, pick] = useState("");
+        const dirty = !equal(saved.draft, draft) || Boolean(saved.stale?.length);
+        function reset(next = tab) {
+          if (!equal(saved.draft, draft) && !window.confirm(t("discard"))) return;
+          const nextKey = next === "global" ? globalKey : globalKey + ":" + encodeURIComponent(space.workspaceId);
+          const data = load(nextKey);
+          switchTab(next);
+          setConflict(false);
+          baseline(data);
+          setDraft(data.draft);
+          notify(null);
+          open("");
+          check2([]);
+          edit("");
+          filter("all");
+          scope("check");
+          find("");
+          pick("");
+        }
+        if (saved.failed) return /* @__PURE__ */ React.createElement("div", { role: "alert" }, t("error"), /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload")), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+          if (!window.confirm(t("checkClear"))) return;
+          try {
+            localStorage.removeItem(saved.failed);
+            reset();
+          } catch {
+            notify("error");
+          }
+        } }, t("clear")), onClose && /* @__PURE__ */ React.createElement(Button, { onClick: onClose }, t("close")));
+        const parent = local ? saved.common : blank();
+        const items = resources(parent, draft);
+        const effective = (x) => resolve(x, parent, draft);
+        const from = (x, layer = draft) => ruleSource(x.id, layer, parent, local);
+        const rows = items.filter((x) => (category === "all" || x.category === category) && (source === "check" || from(x, saved.draft) === source) && nameOf(x, t).toLowerCase().includes(search.trim().toLowerCase()));
+        const { current, selected } = visibleSelection(rows, active, checked);
+        const item = current || items[0];
+        const result = effective(item);
+        const rule = draft.rules[item.id] || {};
+        const mock = mocks[item.id] ?? (item.kind === "table" ? sampleTable : item.sample || "");
+        const changes = resources(parent, saved.draft).concat(items.filter((x) => draft.custom.some((c) => c.id === x.id) && !saved.draft.custom.some((c) => c.id === x.id))).flatMap((x) => {
+          const before = saved.draft.rules[x.id] || {}, after = draft.rules[x.id] || {};
+          const prefix = nameOf(x, t) + " · ";
+          const lines = fields.filter((k) => !equal(before[k], after[k])).map((k) => prefix + t(k) + "   " + format(before[k], t, local ? "inherit" : "unset") + " → " + format(after[k], t, local ? "inherit" : "unset"));
+          if (!items.some((i) => i.id === x.id)) lines.push(prefix + t("remove"));
+          else if (draft.custom.some((c) => c.id === x.id) && !saved.draft.custom.some((c) => c.id === x.id)) lines.push(prefix + t("new"));
+          return lines;
+        });
+        if (saved.stale?.length) changes.unshift(t("stale"), ...saved.stale);
+        const risks = expansions(parent, saved.draft, draft).map(({ item: x, field, from: from2, to }) => {
+          const label = nameOf(x, t) + (x.path ? " (" + x.path + ")" : "");
+          const detail = field === "remove" ? t("riskRemoval") : field === "hard" ? t("riskHard") : t(field) + "   " + format(from2, t) + " → " + format(to, t);
+          return label + " · " + detail;
+        });
+        function modify(next) {
+          try {
+            validate(next, parent);
+            setDraft(next);
+            bump((n) => n + 1);
+            notify(null);
+          } catch {
+            notify("invalid");
+          }
+        }
+        function preview() {
+          open("diff");
+          if (panel === "diff") diff.current?.focus();
+        }
+        function commit() {
+          try {
+            if (conflict) return;
+            const next = saveDraft(localStorage, globalKey, key, saved, draft);
+            if (!next) return setConflict(true);
+            baseline(next);
+            notify("saved");
+            open("");
+          } catch {
+            bump((n) => n + 1);
+            notify("error");
+          }
+        }
+        function restore(remove) {
+          const rules = { ...draft.rules };
+          delete rules[item.id];
+          modify({ ...draft, rules, custom: remove ? draft.custom.filter((x) => x.id !== item.id) : draft.custom });
+          if (remove) {
+            check2([]);
+            select("workspace");
+          }
+        }
+        function add(e) {
+          e.preventDefault();
+          try {
+            const form = new FormData(e.currentTarget);
+            const kind = form.get("kind");
+            const entry = { id: "custom-" + crypto.randomUUID(), kind, title: form.get("title").trim(), path: kind === "table" ? "" : form.get("path").trim() };
+            const next = { ...draft, custom: [...draft.custom, entry] };
+            modify(validate(next, parent));
+            select(entry.id);
+            filter("custom");
+            scope("check");
+            find("");
+            open("");
+          } catch {
+            notify("invalid");
+          }
+        }
+        const toggle = (k) => open(panel === k ? "" : k);
+        const close = () => {
+          if (!dirty || window.confirm(t("discard"))) onClose();
+        };
+        return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.1"), /* @__PURE__ */ React.createElement("b", null, t("notice")), onClose && /* @__PURE__ */ React.createElement(Button, { onClick: close, "aria-label": t("close") }, "×")), /* @__PURE__ */ React.createElement("p", null, t("boundary"), " ", space ? space.title || t("local") : t("noWorkspace")), /* @__PURE__ */ React.createElement("nav", { className: "pg-line" }, ["global", "local", "grants"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: tab === k, "aria-pressed": tab === k, disabled: !space && k !== "global", onClick: () => tab !== k && reset(k) }, t(k))), tab !== "grants" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement("small", { role: "status" }, dirty && t("dirty")), /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict, active: dirty, onClick: preview }, t(panel === "diff" ? "diff" : "save")))), saved.stale?.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("stale"), " · ", saved.stale.length), message && /* @__PURE__ */ React.createElement("div", { role: "status", className: "pg-box" }, t(message), " ", message === "conflict" && /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload"))), tab === "grants" ? !conflict && /* @__PURE__ */ React.createElement(Grants, { ...{ t, items, item, select, result, mock }, space: space.workspaceId }) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t(local ? "localHint" : "generalHint")), /* @__PURE__ */ React.createElement(SettingGuide, { t }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, ["new", "batch", "diff", "transfer"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: k === panel, onClick: () => toggle(k) }, t(k))), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+          modify({ ...draft, rules: {} });
+          open("diff");
+        } }, t(local ? "resetLocal" : "reset"))), panel === "new" && /* @__PURE__ */ React.createElement("form", { className: "pg-box pg-line", onSubmit: add }, /* @__PURE__ */ React.createElement("input", { name: "title", "aria-label": t("name"), placeholder: t("name"), maxLength: 48, required: true }), /* @__PURE__ */ React.createElement("select", { name: "kind", "aria-label": t("kind") }, ["document", "folder", "table"].map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, t(k)))), /* @__PURE__ */ React.createElement("input", { name: "path", "aria-label": t("path"), placeholder: t("path"), maxLength: 180 }), /* @__PURE__ */ React.createElement("button", { className: "pg-btn", type: "submit" }, t("new")), /* @__PURE__ */ React.createElement("small", null, t("localOnly"))), panel === "batch" && /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box" }, t("selected"), " ", selected.length, /* @__PURE__ */ React.createElement(Pick, { t, label: t("action"), options: actions, value: action, set: (v) => {
+          choose(v);
+          pick("");
+        } }), /* @__PURE__ */ React.createElement(Pick, { t, label: t("batch"), empty: t("chooseBatch"), options: [local ? "inherit" : "unset", ...choices], value, set: pick }), /* @__PURE__ */ React.createElement(Button, { disabled: !selected.length || !value, onClick: () => {
+          const setting = choices.includes(value) ? value : void 0;
+          if (action === "send" && setting && items.some((x) => selected.includes(x.id) && (noSendDemo(x.id) || effective(x).hard && setting !== "deny"))) return notify("invalid");
+          modify(selected.reduce((d, k) => change(d, k, action, setting), draft));
+          check2([]);
+          pick("");
+          open("diff");
+        } }, t("apply"))), panel === "diff" && /* @__PURE__ */ React.createElement("section", { className: "pg-box", tabIndex: -1, ref: diff, "aria-label": t("diff") }, /* @__PURE__ */ React.createElement("strong", null, t("confirmation")), /* @__PURE__ */ React.createElement("pre", null, changes.join("\n") || t("none")), risks.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-review" }, /* @__PURE__ */ React.createElement("strong", null, t("riskHeading"), " · ", risks.length), " ", /* @__PURE__ */ React.createElement("small", null, t("riskBefore")), /* @__PURE__ */ React.createElement("pre", { tabIndex: 0 }, risks.join("\n")), !conflict && /* @__PURE__ */ React.createElement(
+          Review,
+          {
+            key: revision,
+            ...{ t, session, renderFactorySlot, local },
+            subject: local ? t("local") + " · " + (space.title || space.workspaceId) : t("global"),
+            allow: commit,
+            reject: () => {
+              open("");
+              notify("riskDenied");
+            }
+          }
+        )), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, !risks.length && /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict, active: dirty, onClick: commit }, t("saveReview")), /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload")))), panel === "transfer" && /* @__PURE__ */ React.createElement("div", { className: "pg-box" }, /* @__PURE__ */ React.createElement("p", null, t("transferHelp")), /* @__PURE__ */ React.createElement("textarea", { rows: 5, value: text, "aria-label": t("copy"), placeholder: t("copy"), maxLength: 65536, onChange: (e) => edit(e.target.value) }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: () => edit(template(draft)) }, t("export")), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+          try {
+            modify(importDraft(text, draft, parent));
+            edit("");
+            open("diff");
+          } catch {
+            notify("invalid");
+          }
+        } }, t("import")))), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement("input", { value: search, "aria-label": t("search"), placeholder: t("search"), onChange: (e) => {
+          find(e.target.value);
+          check2([]);
+        } }), /* @__PURE__ */ React.createElement(Pick, { t, label: t("all"), value: category, set: (v) => {
+          filter(v);
+          check2([]);
+        }, options: ["all", "file", "sys", "device", "app", "net", "out", "custom"] }), /* @__PURE__ */ React.createElement(Pick, { t, label: t("source"), value: source, set: (v) => {
+          scope(v);
+          check2([]);
+        }, options: ["check", "defaults", "global", ...local ? ["local"] : []] }), /* @__PURE__ */ React.createElement("small", null, rows.length, " / ", items.length, " · ", t("off"))), source !== "check" && /* @__PURE__ */ React.createElement("small", null, t("filterHint")), /* @__PURE__ */ React.createElement("div", { className: "pg-layout" }, /* @__PURE__ */ React.createElement("div", { className: "pg-scroll" }, /* @__PURE__ */ React.createElement("table", null, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", null, t("resource")), ["view", ...actions, "source"].map((k) => /* @__PURE__ */ React.createElement("th", { key: k }, t(k))))), /* @__PURE__ */ React.createElement("tbody", null, rows.map((x) => {
+          const r = effective(x);
+          return /* @__PURE__ */ React.createElement("tr", { key: x.id, "data-selected": x.id === item.id, onClick: () => select(x.id) }, /* @__PURE__ */ React.createElement("td", null, /* @__PURE__ */ React.createElement("label", { onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("input", { "aria-label": nameOf(x, t), type: "checkbox", checked: selected.includes(x.id), onChange: (e) => check2(e.target.checked ? [...selected, x.id] : selected.filter((k) => k !== x.id)) })), /* @__PURE__ */ React.createElement("button", { type: "button", className: "pg-btn pg-name" }, nameOf(x, t))), ["view", ...actions].map((k) => /* @__PURE__ */ React.createElement("td", { key: k, "data-state": r[k] ?? "unset" }, format(r[k], t))), /* @__PURE__ */ React.createElement("td", null, t(from(x))));
+        }))), !rows.length && /* @__PURE__ */ React.createElement("p", null, t("empty"))), current && /* @__PURE__ */ React.createElement(
+          Editor,
+          {
+            ...{ t, item, rule, result, mock, local },
+            parent: resolve(item, parent),
+            restore: () => restore(false),
+            remove: draft.custom.some((c) => c.id === item.id) ? () => restore(true) : null,
+            setMock: (v) => store({ ...mocks, [item.id]: v }),
+            patch: (k, v) => modify(change(draft, item.id, k, v)),
+            test: space && (local || item.category !== "custom" || saved.draft.custom.some((x) => x.id === item.id)) ? () => {
+              if (dirty) return notify("unsavedGrant");
+              select(item.id);
+              reset("grants");
+            } : null
+          }
+        ))));
+      }
+      function apply(ctx) {
+        ctx.effect(() => ctx.locale.register(id, strings));
+        const sessions = ctx.sessions.list, spaces = ctx.workspaces.list;
+        const watchSession = (fn) => sessions.subscribe(fn);
+        const watchSpaces = (fn) => spaces.subscribe(fn);
+        ctx.slots.registerFactory({ name: reviewSlot, scope: "session-maybe" }, ScopedReview);
+        function Settings({ t, onClose, renderFactorySlot }) {
+          const list = useSyncExternalStore(watchSession, () => sessions.getSnapshot());
+          const groups = useSyncExternalStore(watchSpaces, () => spaces.getSnapshot());
+          const space = workspace(list, groups);
+          const active = Object.values(list?.byId || {}).filter((s) => s.retainedBy?.mainView > 0);
+          const session = active.length === 1 ? active[0].id : void 0;
+          return /* @__PURE__ */ React.createElement("div", { className: "pg-root" }, /* @__PURE__ */ React.createElement("style", null, style_default), /* @__PURE__ */ React.createElement(Center, { key: JSON.stringify([session, space?.workspaceId]), ...{ t, space, onClose, session, renderFactorySlot } }));
+        }
+        function Launcher({ t, renderFactorySlot }) {
+          const dialog = useRef(null);
+          const [opened, open] = useState(false);
+          return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
+            "button",
+            {
+              type: "button",
+              title: t("title"),
+              "aria-label": t("launch"),
+              "aria-haspopup": "dialog",
+              style: { display: "grid", placeItems: "center", width: 30, height: 30, background: "transparent", color: "inherit", border: 0, cursor: "pointer" },
+              onClick: () => {
+                open(true);
+                dialog.current.showModal();
+              }
+            },
+            /* @__PURE__ */ React.createElement("svg", { width: "19", height: "19", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "1.8", strokeLinejoin: "round", "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("path", { d: "M12 2 3 6v5q0 7 9 11 9-4 9-11V6Z" }), /* @__PURE__ */ React.createElement("rect", { x: "9", y: "10", width: "6", height: "6", rx: "1" }), /* @__PURE__ */ React.createElement("path", { d: "M10 10V8a2 2 0 0 1 4 0v2" }))
+          ), /* @__PURE__ */ React.createElement(
+            "dialog",
+            {
+              ref: dialog,
+              className: "pg-dialog",
+              "aria-label": t("title"),
+              onClose: () => open(false),
+              onCancel: (e) => {
+                const button = dialog.current.querySelector(".pg-head button");
+                if (button) {
+                  e.preventDefault();
+                  button.click();
+                }
+              }
+            },
+            opened && /* @__PURE__ */ React.createElement(Settings, { t, renderFactorySlot, onClose: () => dialog.current.close() })
+          ));
+        }
+        const config = "plugins.bundle.config";
+        ctx.slots.inject(config, () => ctx.slots.register({ name: config, key: id, locale: id }, Settings));
+        const add = (name) => ctx.slots.register({ name, id, locale: id, order: 21 }, Launcher);
+        ctx.slots.inject("sidebar.footer.action", () => add("sidebar.footer.action"));
+        ctx.slots.inject("settings.action", () => ctx.slots.spec("sidebar.footer.action") ? [] : add("settings.action"));
+      }
+      return { inject: ["slots", "sessions", "workspaces", "locale"], apply };
+    }
+  });
+})();
