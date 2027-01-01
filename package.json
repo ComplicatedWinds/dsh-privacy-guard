@@ -1,6 +1,6 @@
 {
   "name": "dsh-privacy-guard",
-  "version": "0.0.1",
+  "version": "0.0.3",
   "description": "Simulate file access and data sharing rules for each workspace in DeepSeek Harness.",
   "keywords": [
     "dsh-plugin",

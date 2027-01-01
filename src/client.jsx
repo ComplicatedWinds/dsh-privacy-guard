@@ -1,5 +1,5 @@
-import { ruleSource, togglePurpose, noSendDemo, visibleSelection, loadWorkspace, actions, modes, choices, uses, fields, blank, resources, validate, equal, change, resolve, template, importDraft, workspace } from './policy.js'
-import { grantKey, decide, durations, sampleOf, issue, expire } from './simulate.js'
+import { editHistory, revise, ruleSource, togglePurpose, noSendDemo, visibleSelection, loadWorkspace, actions, modes, choices, uses, fields, blank, resources, validate, equal, change, resolve, template, importDraft, workspace } from './policy.js'
+import { remainingTime, execute, excerpts, outboundSample, decide, durations, sampleOf, issue, expire } from './simulate.js'
 import { expansions, decision, saveDraft } from './review.js'
 import { strings } from './strings.js'
 import css from './style.css' with { type: 'text' }
@@ -130,52 +130,98 @@ window.__ModuleLoader__.load({
         <strong>{t("purposeHint")}</strong>{describe(uses)}
       </details>
     }
-    function Grants({t, items, item, select, result, mock, space}) {
-      const [q,set] = useState({tool:'reader',action:'read',target:'proxy',purpose:'infer',part:'first',duration:'once'})
+    function Example({t,close}) {
+      const doc = {id:"docs"}
+      const result = {view:"MOCK",read:"ask",send:"ask",purposes:["infer"]}
+      return <section className="pg-box pg-example">
+        <div className="pg-line"><strong>{t("tryDocs")}</strong><span className="pg-grow"/>
+          <Button onClick={close}>{t("endExample")}</Button></div>
+        <Grants t={t} items={[doc]} item={doc} result={result} mock={t("exampleText")} space="example" demo/>
+      </section>
+    }
+    function Grants({t, items, item, select, result, mock, space, configure, demo = false}) {
+      const [q,set] = useState({tool:'reader',action:demo?'send':'read',target:demo?'demoA':'proxy',purpose:'infer',duration:'once'})
+      const [selected,pickLines] = useState([])
       const [grants,update] = useState([])
       const [receipt,show] = useState(null)
+      const [,tick] = useState(0)
+      const [expired,noteExpiry] = useState(false)
       useEffect(() => {
-        const timer = setInterval(() => update(old => old.some(g => g.until <= Date.now()) ? expire(old,null) : old),1000)
+        if (!grants.some(g => Number.isFinite(g.until))) return
+        const timer = setInterval(() => {
+          const live = expire(grants,null)
+          if (live.length !== grants.length) {
+            update(current => expire(current,null)); noteExpiry(true)
+          } else tick(n => n+1)
+        },1000)
         return () => clearInterval(timer)
-      },[])
-      const outbound = q.action === 'send'
+      },[grants])
+      const outbound = q.action === "send"
+      const lines = outbound ? excerpts(item,result,mock) : []
+      const {part,sample} = outbound ? outboundSample(item,result,mock,selected) : {part:null,sample:sampleOf(item,result,mock)}
       const query = {workspace:space,task:'demo',id:item.id,tool:q.tool,action:q.action,
-        target:outbound?q.target:null,purpose:outbound?q.purpose:null,part:outbound?q.part:null}
-      const sample = sampleOf(item,result,mock,outbound)
+        target:outbound?q.target:null,purpose:outbound?q.purpose:null,part}
       const decision = decide(result,query,sample,grants)
       const eligible = ["deny","ask"].includes(decision)
+      const permitted = ["allow","granted"].includes(decision)
+      const showLines = lines.length > 0 && (eligible || permitted || decision === "needLines")
       function run() {
-        const d = decide(result,query,sample,grants)
-        const used = grants.find(g => g.key === grantKey(query))
-        if (used?.duration === 'once') update(expire(grants,used.key))
-        show(['allow','granted'].includes(d) ? 'completed' : d)
+        const next = execute(result,query,sample,grants)
+        update(next.grants)
+        show(next.consumed ? "usedOnce" : ["allow","granted"].includes(next.result) ? "completed" : "notExecuted")
       }
-      const control = (key,options) => <label>{t(key)}<Pick t={t} label={t(key)} options={options} value={q[key]} set={v => {show(null); set({...q,[key]:v})}}/></label>
-      return <section className="pg-grants"><p>{t("grantsHelp")}</p>
-        <div className="pg-line"><label>{t("resource")}<select value={item.id} onChange={e => {select(e.target.value);show(null)}}>
+      function approve() {
+        const grant = issue(result,query,sample,q.duration)
+        if (grant) { update([...expire(grants,grant.key),grant]);noteExpiry(false);show(null) }
+      }
+      const control = (key,options) => <label>{t(key)}<Pick t={t} label={t(key)} options={options} value={q[key]} set={v => {
+        show(null); set({...q,[key]:v})
+        if (key !== "duration") pickLines([])
+      }}/></label>
+      return <section className="pg-grants">
+        <p>{t(demo ? (outbound ? "exampleHelp" : "exampleReadHelp") : "grantsHelp")}</p>
+        <div className="pg-line">{!demo && <label>{t("resource")}<select value={item.id} onChange={e => {select(e.target.value);pickLines([]);show(null)}}>
           {items.map(x => <option key={x.id} value={x.id}>{nameOf(x,t)}</option>)}
-        </select></label>{control("tool",["reader","editor"])}{control("action",actions)}
-        {outbound && <>{control("target",["proxy","demoA","demoB"])}{control("purpose",uses)}{control("part",["first","second"])}</>}
-        {control("duration",Object.keys(durations))}</div>
-        <p>{t("review")} {t("denyHelp")}</p>
-        <div className="pg-box"><strong>{t("result")} · {t(decision)}</strong>
+        </select></label>}{control("tool",["reader","editor"])}{control("action",demo?["read","send"]:actions)}
+        {outbound && <>{control("target",["proxy","demoA","demoB"])}{control("purpose",demo?["infer"]:uses)}</>}
+        </div>
+        {showLines && <fieldset className="pg-excerpts"><legend>{t("chooseLines")} · {selected.length} / {lines.length}</legend>
+          <div>{lines.map(({line,text}) => <label key={line}>
+            <input type="checkbox" checked={selected.includes(line)} onChange={e => {
+              pickLines(e.target.checked ? [...selected,line] : selected.filter(n => n !== line));show(null)
+            }}/><span>{line} · {text}</span>
+          </label>)}</div>
+          <Button disabled={!selected.length} onClick={() => {pickLines([]);show(null)}}>{t("clearSelection")}</Button>
+        </fieldset>}
+        <div className="pg-box">
+          <div role="status" aria-atomic="true">
+            {receipt && <div className="pg-review">{t(receipt)}</div>}
+            <strong>{t("nextDecision")} · {t(decision)}</strong>
+          </div>
+          {decision === "unknownTarget" && <p>{t("chooseDemo")}</p>}
+          {decision === "granted" && <p>{t("executeHint")}</p>}
           {decision === "unset" && <p>{t("unsetHelp")}</p>}
-          {outbound && eligible && <pre>{t(q.target)} · {t(q.purpose)} · {t(q.part)} · {new TextEncoder().encode(sample).length} {t("previewSize")} · {sample}</pre>}
-          {["allow","granted"].includes(decision) && ["read","send"].includes(q.action) && <pre>{sample}</pre>}
-          <div className="pg-line"><Button disabled={!eligible} onClick={() => {
-            const grant = issue(result,query,sample,q.duration)
-            if (grant) { update([...expire(grants,grant.key),grant]);show(null) }
-          }}>{t("approve")}</Button>
-          <Button disabled={decision === "unset"} active onClick={run}>{t("execute")}</Button><span role="status">{receipt && t(receipt)}</span></div>
+          {eligible && <p>{t(decision === "ask" ? "approveHere" : "denyHelp")}</p>}
+          {outbound && (eligible || permitted) && <>
+            <p>{t("payload")} · {t(q.target)} · {t(q.purpose)} · {part && t("lineNumbers") + " " + part + " · "}{new TextEncoder().encode(sample).length} {t("previewSize")}</p>
+            <pre tabIndex={0}>{sample}</pre></>}
+          {!outbound && permitted && q.action === "read" && <pre tabIndex={0}>{sample}</pre>}
+          <div className="pg-line">
+            {eligible && <>{control("duration",Object.keys(durations))}<Button active onClick={approve}>{t("approve")}</Button></>}
+            <Button disabled={!permitted} active={permitted} onClick={run}>{t("execute")}</Button>
+            {configure && !permitted && <Button onClick={configure}>{t("editRule")}</Button>}
+          </div>
         </div>
         <h3>{t("grants")} · {grants.length}</h3>
+        {expired && <p role="status">{t("elapsed")}</p>}
         {!grants.length && <p>{t("noGrants")}</p>}
         {grants.map(g => <div className="pg-line pg-box" key={g.key}>
           <strong>{nameOf(items.find(x => x.id === g.q.id),t)}</strong>
-          {[g.q.tool,g.q.action,g.q.target,g.q.purpose,g.q.part,g.duration].filter(Boolean).map(k => t(k)).join(" · ")}
-          {Number.isFinite(g.until) && new Date(g.until).toLocaleTimeString()}
-          <Button onClick={() => {update(expire(grants,g.key));show(null)}}>{t("revoke")}</Button></div>)}
-        <div className="pg-line">{["task","session"].map(k => <Button key={k} onClick={() => {update(expire(grants,k));show(null)}}>{t(k === "task" ? "endTask" : "endSession")}</Button>)}</div>
+          {[g.q.tool,g.q.action,g.q.target,g.q.purpose,g.duration].filter(Boolean).map(k => t(k)).join(" · ")}
+          {g.q.part && <span>{t("lineNumbers")} {g.q.part}</span>}
+          {Number.isFinite(g.until) && <span>{t("remaining")} {remainingTime(g.until)}</span>}
+          <Button onClick={() => {update(expire(grants,g.key));noteExpiry(false);show("revoked")}}>{t("revoke")}</Button></div>)}
+        <div className="pg-line">{["task","session"].map(k => <Button key={k} disabled={!grants.some(g => k === "session" || g.duration !== "session")} onClick={() => {update(expire(grants,k));noteExpiry(false);show(k === "task" ? "taskEnded" : "sessionEnded")}}>{t(k === "task" ? "endTask" : "endSession")}</Button>)}</div>
       </section>
     }
     // The host card requires an actual scope binding, even when launched from a root slot.
@@ -218,7 +264,8 @@ window.__ModuleLoader__.load({
       const local = tab !== 'global'
       const key = local ? globalKey + ':' + encodeURIComponent(space.workspaceId) : globalKey
       const [saved,baseline] = useState(() => load(globalKey))
-      const [draft,setDraft] = useState(saved.draft)
+      const [history,setHistory] = useState(() => editHistory(saved.draft))
+      const {draft} = history
       const [notice,notify] = useState(null)
       const [conflict,setConflict] = useState(false)
       const message = conflict ? "conflict" : notice
@@ -245,7 +292,7 @@ window.__ModuleLoader__.load({
         if (!equal(saved.draft,draft) && !window.confirm(t("discard"))) return
         const nextKey = next === "global" ? globalKey : globalKey + ":" + encodeURIComponent(space.workspaceId)
         const data = load(nextKey)
-        switchTab(next); setConflict(false); baseline(data); setDraft(data.draft); notify(null); open(""); check([]); edit("")
+        switchTab(next); setConflict(false); baseline(data); setHistory(editHistory(data.draft)); notify(null); open(""); check([]); edit("")
         filter("all"); scope("check"); find(""); pick("")
       }
       if (saved.failed) return <div role="alert">{t("error")}
@@ -281,8 +328,16 @@ window.__ModuleLoader__.load({
       })
       function modify(next) {
         try {
-          validate(next,parent); setDraft(next); bump(n => n+1); notify(null)
+          validate(next,parent); setHistory(revise(history,"edit",next)); bump(n => n+1); notify(null)
         } catch { notify("invalid") }
+      }
+      function step(action) {
+        setHistory(revise(history,action))
+        bump(n => n+1); notify(action === "undo" ? "undone" : "redone"); check([])
+        if (panel !== "diff" && panel !== "example") open("")
+      }
+      function clearFilters() {
+        filter("all"); scope("check"); find(""); check([])
       }
       function preview() {
         open("diff")
@@ -293,7 +348,7 @@ window.__ModuleLoader__.load({
           if (conflict) return
           const next = saveDraft(localStorage,globalKey,key,saved,draft)
           if (!next) return setConflict(true)
-          baseline(next); notify("saved"); open("")
+          baseline(next); setHistory(editHistory(next.draft)); notify("saved"); open("")
         } catch { bump(n => n+1); notify("error") }
       }
       function restore(remove) {
@@ -314,21 +369,25 @@ window.__ModuleLoader__.load({
       const toggle = k => open(panel === k ? "" : k)
       const close = () => { if (!dirty || window.confirm(t("discard"))) onClose() }
       return <>
-        <div className="pg-line pg-head"><strong>{t("title")}</strong><small>0.0.1</small><b>{t("notice")}</b>
+        <div className="pg-line pg-head"><strong>{t("title")}</strong><small>0.0.3</small><b>{t("notice")}</b>
           {onClose && <Button onClick={close} aria-label={t("close")}>×</Button>}</div>
         <p>{t("boundary")} {space ? space.title || t("local") : t("noWorkspace")}</p>
         <nav className="pg-line">{["global","local","grants"].map(k => <Button key={k} active={tab === k} aria-pressed={tab===k} disabled={!space && k!=="global"} onClick={() => tab !== k && reset(k)}>{t(k)}</Button>)}
           {tab !== "grants" && <><span className="pg-grow"/><small role="status">{dirty && t("dirty")}</small>
+          <Button disabled={!history.past.length} onClick={() => step("undo")}>{t("undo")}</Button>
+          <Button disabled={!history.future.length} onClick={() => step("redo")}>{t("redo")}</Button>
           <Button disabled={!dirty || conflict} active={dirty} onClick={preview}>{t(panel === "diff" ? "diff" : "save")}</Button></>}</nav>
         {saved.stale?.length > 0 && <div className="pg-box" role="status">{t("stale")} · {saved.stale.length}</div>}
         {message && <div role="status" className="pg-box">{t(message)} {message === "conflict" && <Button onClick={() => reset()}>{t("reload")}</Button>}</div>}
-        {tab === "grants" ? !conflict && <Grants {...{t,items,item,select,result,mock}} space={space.workspaceId}/> : <>
+        {tab === "grants" ? !conflict && <Grants {...{t,items,item,select,result,mock}} space={space.workspaceId} configure={() => reset("local")}/> : <>
           <p>{t(local ? "localHint" : "generalHint")}</p>
           <SettingGuide t={t}/>
           <div className="pg-line">
+            <Button active={panel === "example"} aria-expanded={panel === "example"} onClick={() => toggle("example")}>{t("tryDocs")}</Button>
             {["new","batch","diff","transfer"].map(k => <Button key={k} active={k===panel} onClick={() => toggle(k)}>{t(k)}</Button>)}
             <Button onClick={() => {modify({...draft,rules:{}});open("diff")}}>{t(local ? "resetLocal" : "reset")}</Button>
           </div>
+          {panel === "example" && <Example t={t} close={() => open("")}/>}
           {panel === "new" && <form className="pg-box pg-line" onSubmit={add}>
             <input name="title" aria-label={t("name")} placeholder={t("name")} maxLength={48} required/>
             <select name="kind" aria-label={t("kind")}>{["document","folder","table"].map(k => <option key={k} value={k}>{t(k)}</option>)}</select>
@@ -362,6 +421,7 @@ window.__ModuleLoader__.load({
           <div className="pg-line"><input value={search} aria-label={t("search")} placeholder={t("search")} onChange={e => {find(e.target.value);check([])}}/>
             <Pick t={t} label={t("all")} value={category} set={v => {filter(v);check([])}} options={["all","file","sys","device","app","net","out","custom"]}/>
             <Pick t={t} label={t("source")} value={source} set={v => {scope(v);check([])}} options={["check","defaults","global",...(local?["local"]:[])]}/>
+            {(category !== "all" || source !== "check" || search) && <Button onClick={clearFilters}>{t("clearFilters")}</Button>}
             <small>{rows.length} / {items.length} · {t("off")}</small></div>
           {source !== "check" && <small>{t("filterHint")}</small>}
           <div className="pg-layout"><div className="pg-scroll"><table>

@@ -15,3 +15,8 @@
 .pg-root .pg-setting{border-top:1px solid var(--edge);padding:7px 0}.pg-setting small{display:block;margin-top:3px}.pg-root .pg-rule{display:grid;align-items:center;grid-template-columns:1fr minmax(105px,2.3fr) 1fr;gap:5px}.pg-root .pg-rule select{min-width:0;width:100%}.pg-rule b{text-align:end;font-size:12px}.pg-root fieldset{margin:10px 0;border:1px solid var(--edge);border-radius:9px;display:flex;flex-wrap:wrap;gap:9px;min-width:0}.pg-root legend{padding:0 4px}.pg-root textarea{display:block;width:100%;resize:vertical}.pg-root pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:var(--soft);border-radius:8px;padding:9px;margin:7px 0}
 @container (max-width:890px){.pg-layout{grid-template-columns:minmax(0,1fr)}.pg-scroll{max-height:29vh}.pg-root .pg-head strong{font-size:16px}}
 .pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}
+.pg-root .pg-example{margin-block:10px;border-inline-start:3px solid var(--brand)}
+.pg-root .pg-excerpts>div{flex:1 0 100%;min-width:0;max-height:22vh;overflow:auto}
+.pg-root .pg-excerpts label{align-items:baseline;flex-wrap:nowrap;padding:4px;cursor:pointer}
+.pg-root .pg-excerpts label:hover{background:var(--soft)}.pg-root .pg-excerpts input{flex-shrink:0}
+.pg-root .pg-excerpts span{white-space:pre-wrap;overflow-wrap:anywhere}.pg-grants select{max-width:100%}

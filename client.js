@@ -75,7 +75,9 @@
     if (result.hard || noSendDemo(item.id) && result.send !== void 0) result.send = "deny";
     if (result.view === "HIDDEN") for (const key of actions) result[key] = "deny";
     if (["EMPTY", "MOCK", "MINIMAL"].includes(result.view)) result.write = "deny";
-    if (result.view === "LOCKED" && result.read === "allow") result.read = "ask";
+    if (result.view === "LOCKED") {
+      for (const key of ["read", "send"]) if (result[key] === "allow") result[key] = "ask";
+    }
     if (result.purposes?.length === 0) result.send = "deny";
     return result;
   }
@@ -153,6 +155,16 @@
     const ids = new Set(rows.map((x) => x.id));
     return { current: rows.find((x) => x.id === active) ?? rows[0], selected: checked.filter((k) => ids.has(k)) };
   }
+  function editHistory(draft) {
+    return { past: [], draft, future: [] };
+  }
+  function revise(history, action, next) {
+    const { past, draft, future } = history;
+    if (action === "undo") return past.length ? { past: past.slice(0, -1), draft: past.at(-1), future: [draft, ...future] } : history;
+    if (action === "redo") return future.length ? { past: [...past, draft], draft: future[0], future: future.slice(1) } : history;
+    if (action !== "edit" || equal(draft, next)) return history;
+    return { past: [...past.slice(-19), draft], draft: next, future: [] };
+  }
 
   // src/simulate.js
   function assert(ok) {
@@ -168,13 +180,14 @@
       names.add(row.name);
       assert(["MOCK", "EMPTY", "HIDDEN"].includes(row.view));
       if (row.view === "HIDDEN") continue;
+      assert(row.share === void 0 || typeof row.share === "boolean");
       assert(["number", "boolean", "date", "enum", "text", "list"].includes(row.type));
       let value = row.value;
       if (row.view === "EMPTY") value = row.type === "text" ? "" : row.type === "list" ? [] : null;
       else {
         switch (row.type) {
           case "number":
-            assert(Number.isFinite(value));
+            assert(Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value)));
             break;
           case "boolean":
             assert(typeof value === "boolean");
@@ -183,7 +196,7 @@
             assert(typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(value).toISOString().slice(0, 10) === value);
             break;
           case "enum":
-            assert(Array.isArray(row.options) && typeof value === "string" && row.options.includes(value));
+            assert(Array.isArray(row.options) && row.options.every((x) => typeof x === "string") && typeof value === "string" && row.options.includes(value));
             break;
           case "text":
             assert(typeof value === "string");
@@ -213,6 +226,24 @@
     }
     return { REAL: "[example]", LOCKED: "[example]", MINIMAL: "[summary]", ISOLATED: "[sandbox]" }[rule.view] ?? null;
   }
+  function excerpts(item, rule, mock) {
+    if (rule.view !== "MOCK" || item.kind === "table" || typeof mock !== "string") return [];
+    const lines = mock.split(/\r\n?|\n/);
+    if (lines.length < 2) return [];
+    return lines.flatMap((text, i) => text.trim() ? [{ line: i + 1, text }] : []);
+  }
+  function outboundSample(item, rule, mock, selected = []) {
+    const lines = excerpts(item, rule, mock);
+    if (!lines.length) return { part: null, sample: sampleOf(item, rule, mock, true) };
+    const chosen = lines.filter((row) => selected.includes(row.line));
+    return {
+      part: chosen.map((row) => row.line).join(", "),
+      sample: chosen.length ? chosen.map((row) => row.text).join("\n") : null
+    };
+  }
+  function snapshot(rule, sample) {
+    return JSON.stringify([rule.view, rule.list, rule.read, rule.write, rule.send, rule.hard, rule.purposes, sample]);
+  }
   var grantKey = (q) => JSON.stringify([q.workspace, q.task, q.tool, q.id, q.action, q.target, q.purpose, q.part]);
   function decide(rule, q, sample, grants = [], now = Date.now()) {
     if (!actions.includes(q.action) || rule.view === "HIDDEN") return "unavailable";
@@ -227,17 +258,33 @@
       if (!["demoA", "demoB"].includes(q.target)) return "unknownTarget";
     }
     if (["read", "send"].includes(q.action) && !rule.view) return "needView";
+    if (q.action === "send" && q.part === "") return "needLines";
     if (["read", "send"].includes(q.action) && sample == null) return "noSample";
-    if (grants.some((g) => g.key === grantKey(q) && g.until > now)) return "granted";
+    const key = grantKey(q);
+    if (grants.some((g) => g.key === key && g.until > now && g.snapshot === snapshot(rule, sample))) return "granted";
+    if (rule.view === "LOCKED" && ["read", "send"].includes(q.action) && rule[q.action] === "allow") return "ask";
     return rule[q.action];
   }
   var durations = { once: 0, task: 0, session: 0, minutes: 15 };
   function issue(rule, q, sample, duration, now = Date.now()) {
     if (!Object.hasOwn(durations, duration) || !["ask", "deny"].includes(decide(rule, q, sample))) return null;
-    return { key: grantKey(q), q, duration, until: duration === "minutes" ? now + 9e5 : Infinity };
+    return { key: grantKey(q), q: { ...q }, snapshot: snapshot(rule, sample), duration, until: duration === "minutes" ? now + durations.minutes * 6e4 : Infinity };
   }
   function expire(grants, event, now = Date.now()) {
     return grants.filter((g) => g.until > now && g.key !== event && event !== "session" && !(event === "task" && g.duration !== "session"));
+  }
+  function remainingTime(until, now = Date.now()) {
+    if (!Number.isFinite(until)) return null;
+    const seconds = Math.max(0, Math.ceil((until - now) / 1e3));
+    return [Math.floor(seconds / 60), seconds % 60].map((n) => String(n).padStart(2, "0")).join(":");
+  }
+  function execute(rule, query, sample, grants, now = Date.now()) {
+    const live = expire(grants, null, now);
+    const result = decide(rule, query, sample, live, now);
+    if (result !== "granted") return { result, grants: live, consumed: false };
+    const key = grantKey(query);
+    const remaining = live.filter((g) => g.key !== key || g.duration !== "once");
+    return { result, grants: remaining, consumed: remaining.length < live.length };
   }
 
   // src/review.js
@@ -356,7 +403,7 @@
       "global": "通用设置",
       "local": "当前工作区设置",
       "grants": "临时授权",
-      "noWorkspace": "当前会话未关联唯一工作区，工作区编辑和授权演练不可用。",
+      "noWorkspace": "未能确定当前工作区，可编辑通用设置或试用文档示例。",
       "save": "保存草稿",
       "saved": "已保存至此浏览器，保护仍未接入。",
       "dirty": "未保存",
@@ -433,14 +480,11 @@
       "approve": "模拟批准",
       "execute": "模拟执行",
       "result": "模拟判定",
-      "revoke": "撤销",
+      "revoke": "撤销授权",
       "endTask": "结束任务",
       "endSession": "结束会话",
-      "grantsHelp": "使用已保存的规则。动作未设置时，请先回到设置页选择该动作并保存。离开演练页后临时授权清除。",
+      "grantsHelp": "使用工作区已保存的规则。切换到设置页会清除临时授权。外发多行模拟文本时，先选接收方和用途，再勾选行。",
       "noGrants": "暂无临时授权",
-      "part": "示例选段",
-      "first": "片段一",
-      "second": "片段二",
       "previewHint": "读取预览 · 仅演练允许时显示示例",
       "close": "关闭",
       "generalHint": "各工作区共用这里的设置。点资源名称编辑，勾选框用于批量修改。未设置的项目保持 dsh 原状，插件不推断权限。",
@@ -451,12 +495,12 @@
       "checkClear": "确认清除此层的本地草稿？",
       "denyHelp": "通常不通过，可单独模拟例外。隐藏、只读和禁止外发例外等限制仍然有效。",
       "cancel": "取消",
-      "completed": "模拟完成，没有执行真实操作。",
+      "completed": "上次模拟执行成功，未操作真实资源。",
       "stale": "已忽略删除资源的旧规则，保存时将清理以下记录",
       "saveReview": "确认保存草稿",
       "unsavedGrant": "先保存修改，再进入演练。",
       "check": "全部来源",
-      "elapsed": "授权已到期",
+      "elapsed": "有临时授权已到期并移除。",
       "blocked": "上级已禁止外发例外",
       "field": "字段名",
       "addField": "添加字段",
@@ -470,7 +514,7 @@
       "yes": "是",
       "no": "否",
       "raw": "高级 JSON 编辑",
-      "mockError": "请检查字段名、类型和示例值。",
+      "mockError": "请检查字段名、类型和示例值。超出安全整数范围的编号请用文本填写。",
       "previewSize": "字节",
       "sampleKind": "测试字段类型",
       "array": "字符串列表",
@@ -522,7 +566,7 @@
       "diagnosticsHelp": "错误报告、日志片段和用户提交的反馈内容。",
       "customHelp": "你添加的演练对象。填写路径不会访问磁盘。",
       "REALHelp": "用占位符代表原文，不读取本机内容。",
-      "LOCKEDHelp": "读取设为允许时，仍需先询问。",
+      "LOCKEDHelp": "读取和外发至少需要询问，批准读取不会批准外发。",
       "MOCKHelp": "使用你填写的示例值，只读。",
       "EMPTYHelp": "返回空字符串或空列表，只读。",
       "HIDDENHelp": "不显示资源，四项动作均拒绝。",
@@ -544,7 +588,33 @@
       "filterHint": "按已保存的规则来源筛选，保存后更新列表。",
       "needsPurpose": "还需选择外发用途。",
       "excludePurposes": "本工作区未选用途，不能模拟外发。选「继承」可重新使用通用设置。",
-      "unsetPurpose": "清除用途"
+      "unsetPurpose": "清除用途",
+      "undo": "撤销编辑",
+      "redo": "重做编辑",
+      "undone": "已撤销上一步草稿修改。",
+      "redone": "已重做一步草稿修改。",
+      "clearFilters": "清除筛选",
+      "tryDocs": "试用文档示例",
+      "endExample": "退出示例",
+      "exampleHelp": "勾选第 1、3 行，确认下方预览里没有 B17，再模拟批准并执行。示例不修改草稿，退出后会清除示例授权。",
+      "exampleText": "研究主题为城市绿地。\n内部备注：样地编号 B17。\n观察结果为树荫下温度较低。",
+      "chooseLines": "勾选要外发的行",
+      "clearSelection": "清空勾选",
+      "needLines": "请至少勾选一行，未选内容不会进入外发预览。",
+      "lineNumbers": "行号",
+      "payload": "外发预览",
+      "editRule": "编辑此工作区规则",
+      "revoked": "已撤销临时授权。",
+      "approveHere": "点击下方的「模拟批准」，再点击「模拟执行」。",
+      "nextDecision": "下次执行判定",
+      "usedOnce": "上次模拟执行成功。单次授权已用完，再次执行需要重新批准。",
+      "notExecuted": "本次未执行，请检查当前判定。",
+      "executeHint": "已批准这次请求，点击「模拟执行」查看结果。",
+      "chooseDemo": "要试用外发，请把接收方改为「模拟服务 A」或「模拟服务 B」。",
+      "remaining": "剩余",
+      "taskEnded": "模拟任务已结束，只有会话授权可以保留。",
+      "sessionEnded": "模拟会话已结束，全部临时授权已清除。",
+      "exampleReadHelp": "批准读取后可以查看整份虚构文档。要单独演练分享其中几行，请把动作改成「外发」。"
     },
     "en": {
       "all": "All categories",
@@ -612,7 +682,7 @@
       "global": "General",
       "local": "Workspace",
       "grants": "Temporary grants",
-      "noWorkspace": "No unique workspace. Workspace editing and grants are unavailable.",
+      "noWorkspace": "No unique workspace. You can edit general settings or try the sample document.",
       "save": "Save draft",
       "saved": "Saved in this browser. Enforcement is unavailable.",
       "dirty": "Unsaved",
@@ -689,14 +759,11 @@
       "approve": "Simulate approval",
       "execute": "Simulate request",
       "result": "Decision",
-      "revoke": "Revoke",
+      "revoke": "Revoke grant",
       "endTask": "End task",
       "endSession": "End session",
-      "grantsHelp": "Uses saved rules. Set and save an action before testing it. Leaving this tab clears temporary grants.",
+      "grantsHelp": "Uses saved workspace rules. Leaving this tab clears temporary grants. Choose a recipient and purpose before selecting lines of sample text.",
       "noGrants": "No active grants",
-      "part": "Sample excerpt",
-      "first": "Excerpt 1",
-      "second": "Excerpt 2",
       "previewHint": "Read preview · Sample shown only for allowed reads",
       "close": "Close",
       "generalHint": "These settings apply across workspaces. Select a name to edit or check rows for batch edits. Unset fields leave DSH unchanged.",
@@ -707,12 +774,12 @@
       "checkClear": "Remove this local draft?",
       "denyHelp": "Normally blocked. A temporary exception cannot override hidden items, read-only views or a transfer ban.",
       "cancel": "Cancel",
-      "completed": "Simulation complete. No live action was taken.",
+      "completed": "The simulation succeeded. No live resource was accessed.",
       "stale": "Obsolete overrides ignored. Saving will remove these records",
       "saveReview": "Confirm save",
       "unsavedGrant": "Save your changes before simulating.",
       "check": "All sources",
-      "elapsed": "Grant expired",
+      "elapsed": "An expired grant was removed.",
       "blocked": "General settings block transfer exceptions",
       "field": "Field name",
       "addField": "Add field",
@@ -726,7 +793,7 @@
       "yes": "Yes",
       "no": "No",
       "raw": "Edit JSON",
-      "mockError": "Check field names, types and values.",
+      "mockError": "Check field names, types and sample values. Use text for identifiers beyond the safe integer range.",
       "previewSize": "bytes",
       "sampleKind": "Sample field type",
       "array": "String list",
@@ -778,7 +845,7 @@
       "diagnosticsHelp": "Error reports, log excerpts and feedback.",
       "customHelp": "An item you added for simulation. Paths do not access the disk.",
       "REALHelp": "Use a placeholder for original content. No local data is read.",
-      "LOCKEDHelp": "An allowed read still requires approval.",
+      "LOCKEDHelp": "Reading and sharing each require approval, even when allowed.",
       "MOCKHelp": "Use the sample you enter. Read only.",
       "EMPTYHelp": "Return an empty string or list. Read only.",
       "HIDDENHelp": "Hide the resource and deny all four actions.",
@@ -800,12 +867,38 @@
       "filterHint": "The source filter uses saved rules and updates after saving.",
       "needsPurpose": "Choose a purpose before testing a transfer.",
       "excludePurposes": "No purposes allowed here. Inherit to restore general settings.",
-      "unsetPurpose": "Clear purposes"
+      "unsetPurpose": "Clear purposes",
+      "undo": "Undo edit",
+      "redo": "Redo edit",
+      "undone": "Last draft change undone.",
+      "redone": "Draft change restored.",
+      "clearFilters": "Clear filters",
+      "tryDocs": "Try a sample document",
+      "endExample": "Exit example",
+      "exampleHelp": "Select lines 1 and 3. Check that B17 is absent from the preview, then approve and run. This example leaves your draft unchanged. Exiting clears its grants.",
+      "exampleText": "The study covers urban green spaces.\nInternal note: plot B17.\nTemperatures were lower in the shade.",
+      "chooseLines": "Choose lines to share",
+      "clearSelection": "Clear selection",
+      "needLines": "Select at least one line. Only selected lines enter the preview.",
+      "lineNumbers": "Lines",
+      "payload": "Transfer preview",
+      "editRule": "Edit workspace rule",
+      "revoked": "Temporary grant revoked.",
+      "approveHere": "Select “Simulate approval” below, then “Simulate request”.",
+      "nextDecision": "Next request",
+      "usedOnce": "The simulation succeeded. The one-time grant was used. Approve again to repeat.",
+      "notExecuted": "The simulation did not run. Check the current decision.",
+      "executeHint": "The request is approved. Select “Simulate request” to run it.",
+      "chooseDemo": "Choose a simulated service (A or B) as the recipient to test a transfer.",
+      "remaining": "Time left",
+      "taskEnded": "The simulated task ended. Only session grants can remain.",
+      "sessionEnded": "The simulated session ended. All temporary grants were cleared.",
+      "exampleReadHelp": "Approve the read to preview the entire fictional document. Switch the action to “Send” to select individual lines."
     }
   };
 
   // src/style.css
-  var style_default = ".pg-dialog,.pg-root {color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-module-platform,Canvas);text-align:start;font:normal 13px/1.55 system-ui,sans-serif;white-space:normal}\n.pg-dialog{width:min(1160px,95vw);max-height:90dvh;margin:auto;padding:0;border:1px solid var(--dsw-alias-border-l3);border-radius:18px;overflow:auto}\n.pg-dialog::backdrop{background:color-mix(in srgb,CanvasText 24%,transparent)}\n.pg-root{--edge:var(--dsw-alias-border-l3);--brand:var(--dsw-alias-brand-primary);--soft:var(--dsw-alias-interactive-bg-hover);container-type:inline-size;min-width:0;padding:16px;border-radius:14px}\n.pg-root *{box-sizing:border-box}.pg-root strong{font-weight:650}.pg-root p,.pg-root small,.pg-root th{color:var(--dsw-alias-label-secondary);font-size:12px}.pg-root p{margin:6px 0 12px}\n.pg-root .pg-line,.pg-root label{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.pg-root .pg-line{margin:9px 0}.pg-root .pg-head{margin-top:0;gap:12px}.pg-head strong{font-size:18px}.pg-head b,.pg-root td[data-state=allow]{color:var(--brand)}.pg-head button{margin-inline-start:auto;font-size:18px}.pg-grow{flex:1}\n.pg-root input:not([type=checkbox]),.pg-root select,.pg-root textarea,.pg-root .pg-btn{font:inherit;color:inherit;min-height:32px;background:transparent;border:1px solid var(--edge);border-radius:8px;padding:4px 9px;max-width:100%}\n.pg-root input[type=checkbox]{accent-color:var(--brand);width:15px;height:15px;margin:0}.pg-root select option{background:var(--dsw-alias-bg-module-platform,Canvas)}.pg-root .pg-btn,.pg-root select,.pg-root tr{cursor:pointer}.pg-root :disabled{opacity:.52;cursor:default}\n.pg-root .pg-btn:hover:not(:disabled),.pg-root tbody tr:hover,.pg-root tr[data-selected=true]{background:var(--soft)}.pg-root button.pg-active:not(:disabled){background:var(--brand);border-color:var(--brand);color:var(--dsw-alias-label-primary-foreground)}.pg-root :focus-visible{outline:2px solid var(--brand);outline-offset:1px}\n.pg-root .pg-review{border-inline-start:3px solid var(--brand);padding-inline-start:12px;margin-block:12px;min-width:0}\n.pg-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(335px,34%);gap:14px}.pg-scroll,.pg-root aside,.pg-root .pg-box{border:1px solid var(--edge);border-radius:12px;min-width:0}.pg-root aside,.pg-root .pg-box{padding:12px;overflow-wrap:anywhere}.pg-scroll{overflow:auto;max-height:54vh}\n.pg-root table{border-collapse:separate;border-spacing:0;width:100%;font:inherit}.pg-root td,.pg-root th{border-bottom:1px solid var(--edge);text-align:start;padding:8px 7px;white-space:nowrap}.pg-root th{position:sticky;top:0;background:var(--dsw-alias-bg-module-platform,Canvas);z-index:1}.pg-root td label{display:inline-flex;vertical-align:middle}.pg-root button.pg-name{border:0;min-height:26px;text-align:start;max-width:200px;white-space:normal;overflow-wrap:anywhere}.pg-root tr[data-selected=true] .pg-name{font-weight:650;color:var(--brand)}\n.pg-root .pg-guide{padding:0 12px}.pg-guide summary{font-weight:600;color:var(--brand)}.pg-guide dl{margin:6px 0 12px}.pg-guide dl>div{display:grid;grid-template-columns:minmax(78px,22%) 1fr;gap:8px;padding:4px 0}.pg-guide dd{margin:0;color:var(--dsw-alias-label-secondary)}\n.pg-root td[data-state=unset],.pg-root .pg-columns{color:var(--dsw-alias-label-secondary);font-size:12px}.pg-root .pg-columns span:last-child{text-align:end}\n.pg-root .pg-setting{border-top:1px solid var(--edge);padding:7px 0}.pg-setting small{display:block;margin-top:3px}.pg-root .pg-rule{display:grid;align-items:center;grid-template-columns:1fr minmax(105px,2.3fr) 1fr;gap:5px}.pg-root .pg-rule select{min-width:0;width:100%}.pg-rule b{text-align:end;font-size:12px}.pg-root fieldset{margin:10px 0;border:1px solid var(--edge);border-radius:9px;display:flex;flex-wrap:wrap;gap:9px;min-width:0}.pg-root legend{padding:0 4px}.pg-root textarea{display:block;width:100%;resize:vertical}.pg-root pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:var(--soft);border-radius:8px;padding:9px;margin:7px 0}\n@container (max-width:890px){.pg-layout{grid-template-columns:minmax(0,1fr)}.pg-scroll{max-height:29vh}.pg-root .pg-head strong{font-size:16px}}\n.pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}\n";
+  var style_default = ".pg-dialog,.pg-root {color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-module-platform,Canvas);text-align:start;font:normal 13px/1.55 system-ui,sans-serif;white-space:normal}\n.pg-dialog{width:min(1160px,95vw);max-height:90dvh;margin:auto;padding:0;border:1px solid var(--dsw-alias-border-l3);border-radius:18px;overflow:auto}\n.pg-dialog::backdrop{background:color-mix(in srgb,CanvasText 24%,transparent)}\n.pg-root{--edge:var(--dsw-alias-border-l3);--brand:var(--dsw-alias-brand-primary);--soft:var(--dsw-alias-interactive-bg-hover);container-type:inline-size;min-width:0;padding:16px;border-radius:14px}\n.pg-root *{box-sizing:border-box}.pg-root strong{font-weight:650}.pg-root p,.pg-root small,.pg-root th{color:var(--dsw-alias-label-secondary);font-size:12px}.pg-root p{margin:6px 0 12px}\n.pg-root .pg-line,.pg-root label{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.pg-root .pg-line{margin:9px 0}.pg-root .pg-head{margin-top:0;gap:12px}.pg-head strong{font-size:18px}.pg-head b,.pg-root td[data-state=allow]{color:var(--brand)}.pg-head button{margin-inline-start:auto;font-size:18px}.pg-grow{flex:1}\n.pg-root input:not([type=checkbox]),.pg-root select,.pg-root textarea,.pg-root .pg-btn{font:inherit;color:inherit;min-height:32px;background:transparent;border:1px solid var(--edge);border-radius:8px;padding:4px 9px;max-width:100%}\n.pg-root input[type=checkbox]{accent-color:var(--brand);width:15px;height:15px;margin:0}.pg-root select option{background:var(--dsw-alias-bg-module-platform,Canvas)}.pg-root .pg-btn,.pg-root select,.pg-root tr{cursor:pointer}.pg-root :disabled{opacity:.52;cursor:default}\n.pg-root .pg-btn:hover:not(:disabled),.pg-root tbody tr:hover,.pg-root tr[data-selected=true]{background:var(--soft)}.pg-root button.pg-active:not(:disabled){background:var(--brand);border-color:var(--brand);color:var(--dsw-alias-label-primary-foreground)}.pg-root :focus-visible{outline:2px solid var(--brand);outline-offset:1px}\n.pg-root .pg-review{border-inline-start:3px solid var(--brand);padding-inline-start:12px;margin-block:12px;min-width:0}\n.pg-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(335px,34%);gap:14px}.pg-scroll,.pg-root aside,.pg-root .pg-box{border:1px solid var(--edge);border-radius:12px;min-width:0}.pg-root aside,.pg-root .pg-box{padding:12px;overflow-wrap:anywhere}.pg-scroll{overflow:auto;max-height:54vh}\n.pg-root table{border-collapse:separate;border-spacing:0;width:100%;font:inherit}.pg-root td,.pg-root th{border-bottom:1px solid var(--edge);text-align:start;padding:8px 7px;white-space:nowrap}.pg-root th{position:sticky;top:0;background:var(--dsw-alias-bg-module-platform,Canvas);z-index:1}.pg-root td label{display:inline-flex;vertical-align:middle}.pg-root button.pg-name{border:0;min-height:26px;text-align:start;max-width:200px;white-space:normal;overflow-wrap:anywhere}.pg-root tr[data-selected=true] .pg-name{font-weight:650;color:var(--brand)}\n.pg-root .pg-guide{padding:0 12px}.pg-guide summary{font-weight:600;color:var(--brand)}.pg-guide dl{margin:6px 0 12px}.pg-guide dl>div{display:grid;grid-template-columns:minmax(78px,22%) 1fr;gap:8px;padding:4px 0}.pg-guide dd{margin:0;color:var(--dsw-alias-label-secondary)}\n.pg-root td[data-state=unset],.pg-root .pg-columns{color:var(--dsw-alias-label-secondary);font-size:12px}.pg-root .pg-columns span:last-child{text-align:end}\n.pg-root .pg-setting{border-top:1px solid var(--edge);padding:7px 0}.pg-setting small{display:block;margin-top:3px}.pg-root .pg-rule{display:grid;align-items:center;grid-template-columns:1fr minmax(105px,2.3fr) 1fr;gap:5px}.pg-root .pg-rule select{min-width:0;width:100%}.pg-rule b{text-align:end;font-size:12px}.pg-root fieldset{margin:10px 0;border:1px solid var(--edge);border-radius:9px;display:flex;flex-wrap:wrap;gap:9px;min-width:0}.pg-root legend{padding:0 4px}.pg-root textarea{display:block;width:100%;resize:vertical}.pg-root pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:var(--soft);border-radius:8px;padding:9px;margin:7px 0}\n@container (max-width:890px){.pg-layout{grid-template-columns:minmax(0,1fr)}.pg-scroll{max-height:29vh}.pg-root .pg-head strong{font-size:16px}}\n.pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}\n.pg-root .pg-example{margin-block:10px;border-inline-start:3px solid var(--brand)}\n.pg-root .pg-excerpts>div{flex:1 0 100%;min-width:0;max-height:22vh;overflow:auto}\n.pg-root .pg-excerpts label{align-items:baseline;flex-wrap:nowrap;padding:4px;cursor:pointer}\n.pg-root .pg-excerpts label:hover{background:var(--soft)}.pg-root .pg-excerpts input{flex-shrink:0}\n.pg-root .pg-excerpts span{white-space:pre-wrap;overflow-wrap:anywhere}.pg-grants select{max-width:100%}\n";
 
   // src/client.jsx
   var id = "dsh-privacy-guard";
@@ -887,15 +980,32 @@
         const describe = (keys2) => /* @__PURE__ */ React.createElement("dl", null, keys2.map((k) => /* @__PURE__ */ React.createElement("div", { key: k }, /* @__PURE__ */ React.createElement("dt", null, t(k)), /* @__PURE__ */ React.createElement("dd", null, t(k + "Help")))));
         return /* @__PURE__ */ React.createElement("details", { className: "pg-guide pg-box" }, /* @__PURE__ */ React.createElement("summary", null, t("helpTitle")), describe(["unset", ...choices]), /* @__PURE__ */ React.createElement("strong", null, t("viewOptions")), describe(modes), /* @__PURE__ */ React.createElement("strong", null, t("purposeHint")), describe(uses));
       }
-      function Grants({ t, items, item, select, result, mock, space }) {
-        const [q, set] = useState({ tool: "reader", action: "read", target: "proxy", purpose: "infer", part: "first", duration: "once" });
+      function Example({ t, close }) {
+        const doc = { id: "docs" };
+        const result = { view: "MOCK", read: "ask", send: "ask", purposes: ["infer"] };
+        return /* @__PURE__ */ React.createElement("section", { className: "pg-box pg-example" }, /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement("strong", null, t("tryDocs")), /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement(Button, { onClick: close }, t("endExample"))), /* @__PURE__ */ React.createElement(Grants, { t, items: [doc], item: doc, result, mock: t("exampleText"), space: "example", demo: true }));
+      }
+      function Grants({ t, items, item, select, result, mock, space, configure, demo = false }) {
+        const [q, set] = useState({ tool: "reader", action: demo ? "send" : "read", target: demo ? "demoA" : "proxy", purpose: "infer", duration: "once" });
+        const [selected, pickLines] = useState([]);
         const [grants, update] = useState([]);
         const [receipt, show] = useState(null);
+        const [, tick] = useState(0);
+        const [expired, noteExpiry] = useState(false);
         useEffect(() => {
-          const timer = setInterval(() => update((old) => old.some((g) => g.until <= Date.now()) ? expire(old, null) : old), 1e3);
+          if (!grants.some((g) => Number.isFinite(g.until))) return;
+          const timer = setInterval(() => {
+            const live = expire(grants, null);
+            if (live.length !== grants.length) {
+              update((current) => expire(current, null));
+              noteExpiry(true);
+            } else tick((n) => n + 1);
+          }, 1e3);
           return () => clearInterval(timer);
-        }, []);
+        }, [grants]);
         const outbound = q.action === "send";
+        const lines = outbound ? excerpts(item, result, mock) : [];
+        const { part, sample } = outbound ? outboundSample(item, result, mock, selected) : { part: null, sample: sampleOf(item, result, mock) };
         const query = {
           workspace: space,
           task: "demo",
@@ -904,36 +1014,48 @@
           action: q.action,
           target: outbound ? q.target : null,
           purpose: outbound ? q.purpose : null,
-          part: outbound ? q.part : null
+          part
         };
-        const sample = sampleOf(item, result, mock, outbound);
         const decision2 = decide(result, query, sample, grants);
         const eligible = ["deny", "ask"].includes(decision2);
+        const permitted = ["allow", "granted"].includes(decision2);
+        const showLines = lines.length > 0 && (eligible || permitted || decision2 === "needLines");
         function run() {
-          const d = decide(result, query, sample, grants);
-          const used = grants.find((g) => g.key === grantKey(query));
-          if (used?.duration === "once") update(expire(grants, used.key));
-          show(["allow", "granted"].includes(d) ? "completed" : d);
+          const next = execute(result, query, sample, grants);
+          update(next.grants);
+          show(next.consumed ? "usedOnce" : ["allow", "granted"].includes(next.result) ? "completed" : "notExecuted");
+        }
+        function approve() {
+          const grant = issue(result, query, sample, q.duration);
+          if (grant) {
+            update([...expire(grants, grant.key), grant]);
+            noteExpiry(false);
+            show(null);
+          }
         }
         const control = (key, options) => /* @__PURE__ */ React.createElement("label", null, t(key), /* @__PURE__ */ React.createElement(Pick, { t, label: t(key), options, value: q[key], set: (v) => {
           show(null);
           set({ ...q, [key]: v });
+          if (key !== "duration") pickLines([]);
         } }));
-        return /* @__PURE__ */ React.createElement("section", { className: "pg-grants" }, /* @__PURE__ */ React.createElement("p", null, t("grantsHelp")), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement("label", null, t("resource"), /* @__PURE__ */ React.createElement("select", { value: item.id, onChange: (e) => {
+        return /* @__PURE__ */ React.createElement("section", { className: "pg-grants" }, /* @__PURE__ */ React.createElement("p", null, t(demo ? outbound ? "exampleHelp" : "exampleReadHelp" : "grantsHelp")), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, !demo && /* @__PURE__ */ React.createElement("label", null, t("resource"), /* @__PURE__ */ React.createElement("select", { value: item.id, onChange: (e) => {
           select(e.target.value);
+          pickLines([]);
           show(null);
-        } }, items.map((x) => /* @__PURE__ */ React.createElement("option", { key: x.id, value: x.id }, nameOf(x, t))))), control("tool", ["reader", "editor"]), control("action", actions), outbound && /* @__PURE__ */ React.createElement(React.Fragment, null, control("target", ["proxy", "demoA", "demoB"]), control("purpose", uses), control("part", ["first", "second"])), control("duration", Object.keys(durations))), /* @__PURE__ */ React.createElement("p", null, t("review"), " ", t("denyHelp")), /* @__PURE__ */ React.createElement("div", { className: "pg-box" }, /* @__PURE__ */ React.createElement("strong", null, t("result"), " · ", t(decision2)), decision2 === "unset" && /* @__PURE__ */ React.createElement("p", null, t("unsetHelp")), outbound && eligible && /* @__PURE__ */ React.createElement("pre", null, t(q.target), " · ", t(q.purpose), " · ", t(q.part), " · ", new TextEncoder().encode(sample).length, " ", t("previewSize"), " · ", sample), ["allow", "granted"].includes(decision2) && ["read", "send"].includes(q.action) && /* @__PURE__ */ React.createElement("pre", null, sample), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { disabled: !eligible, onClick: () => {
-          const grant = issue(result, query, sample, q.duration);
-          if (grant) {
-            update([...expire(grants, grant.key), grant]);
-            show(null);
-          }
-        } }, t("approve")), /* @__PURE__ */ React.createElement(Button, { disabled: decision2 === "unset", active: true, onClick: run }, t("execute")), /* @__PURE__ */ React.createElement("span", { role: "status" }, receipt && t(receipt)))), /* @__PURE__ */ React.createElement("h3", null, t("grants"), " · ", grants.length), !grants.length && /* @__PURE__ */ React.createElement("p", null, t("noGrants")), grants.map((g) => /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box", key: g.key }, /* @__PURE__ */ React.createElement("strong", null, nameOf(items.find((x) => x.id === g.q.id), t)), [g.q.tool, g.q.action, g.q.target, g.q.purpose, g.q.part, g.duration].filter(Boolean).map((k) => t(k)).join(" · "), Number.isFinite(g.until) && new Date(g.until).toLocaleTimeString(), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+        } }, items.map((x) => /* @__PURE__ */ React.createElement("option", { key: x.id, value: x.id }, nameOf(x, t))))), control("tool", ["reader", "editor"]), control("action", demo ? ["read", "send"] : actions), outbound && /* @__PURE__ */ React.createElement(React.Fragment, null, control("target", ["proxy", "demoA", "demoB"]), control("purpose", demo ? ["infer"] : uses))), showLines && /* @__PURE__ */ React.createElement("fieldset", { className: "pg-excerpts" }, /* @__PURE__ */ React.createElement("legend", null, t("chooseLines"), " · ", selected.length, " / ", lines.length), /* @__PURE__ */ React.createElement("div", null, lines.map(({ line, text }) => /* @__PURE__ */ React.createElement("label", { key: line }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: selected.includes(line), onChange: (e) => {
+          pickLines(e.target.checked ? [...selected, line] : selected.filter((n) => n !== line));
+          show(null);
+        } }), /* @__PURE__ */ React.createElement("span", null, line, " · ", text)))), /* @__PURE__ */ React.createElement(Button, { disabled: !selected.length, onClick: () => {
+          pickLines([]);
+          show(null);
+        } }, t("clearSelection"))), /* @__PURE__ */ React.createElement("div", { className: "pg-box" }, /* @__PURE__ */ React.createElement("div", { role: "status", "aria-atomic": "true" }, receipt && /* @__PURE__ */ React.createElement("div", { className: "pg-review" }, t(receipt)), /* @__PURE__ */ React.createElement("strong", null, t("nextDecision"), " · ", t(decision2))), decision2 === "unknownTarget" && /* @__PURE__ */ React.createElement("p", null, t("chooseDemo")), decision2 === "granted" && /* @__PURE__ */ React.createElement("p", null, t("executeHint")), decision2 === "unset" && /* @__PURE__ */ React.createElement("p", null, t("unsetHelp")), eligible && /* @__PURE__ */ React.createElement("p", null, t(decision2 === "ask" ? "approveHere" : "denyHelp")), outbound && (eligible || permitted) && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t("payload"), " · ", t(q.target), " · ", t(q.purpose), " · ", part && t("lineNumbers") + " " + part + " · ", new TextEncoder().encode(sample).length, " ", t("previewSize")), /* @__PURE__ */ React.createElement("pre", { tabIndex: 0 }, sample)), !outbound && permitted && q.action === "read" && /* @__PURE__ */ React.createElement("pre", { tabIndex: 0 }, sample), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, eligible && /* @__PURE__ */ React.createElement(React.Fragment, null, control("duration", Object.keys(durations)), /* @__PURE__ */ React.createElement(Button, { active: true, onClick: approve }, t("approve"))), /* @__PURE__ */ React.createElement(Button, { disabled: !permitted, active: permitted, onClick: run }, t("execute")), configure && !permitted && /* @__PURE__ */ React.createElement(Button, { onClick: configure }, t("editRule")))), /* @__PURE__ */ React.createElement("h3", null, t("grants"), " · ", grants.length), expired && /* @__PURE__ */ React.createElement("p", { role: "status" }, t("elapsed")), !grants.length && /* @__PURE__ */ React.createElement("p", null, t("noGrants")), grants.map((g) => /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box", key: g.key }, /* @__PURE__ */ React.createElement("strong", null, nameOf(items.find((x) => x.id === g.q.id), t)), [g.q.tool, g.q.action, g.q.target, g.q.purpose, g.duration].filter(Boolean).map((k) => t(k)).join(" · "), g.q.part && /* @__PURE__ */ React.createElement("span", null, t("lineNumbers"), " ", g.q.part), Number.isFinite(g.until) && /* @__PURE__ */ React.createElement("span", null, t("remaining"), " ", remainingTime(g.until)), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
           update(expire(grants, g.key));
-          show(null);
-        } }, t("revoke")))), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, ["task", "session"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, onClick: () => {
+          noteExpiry(false);
+          show("revoked");
+        } }, t("revoke")))), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, ["task", "session"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, disabled: !grants.some((g) => k === "session" || g.duration !== "session"), onClick: () => {
           update(expire(grants, k));
-          show(null);
+          noteExpiry(false);
+          show(k === "task" ? "taskEnded" : "sessionEnded");
         } }, t(k === "task" ? "endTask" : "endSession")))));
       }
       const reviewSlot = "privacy-guard.review";
@@ -970,7 +1092,8 @@
         const local = tab !== "global";
         const key = local ? globalKey + ":" + encodeURIComponent(space.workspaceId) : globalKey;
         const [saved, baseline] = useState(() => load(globalKey));
-        const [draft, setDraft] = useState(saved.draft);
+        const [history, setHistory] = useState(() => editHistory(saved.draft));
+        const { draft } = history;
         const [notice, notify] = useState(null);
         const [conflict, setConflict] = useState(false);
         const message = conflict ? "conflict" : notice;
@@ -1002,7 +1125,7 @@
           switchTab(next);
           setConflict(false);
           baseline(data);
-          setDraft(data.draft);
+          setHistory(editHistory(data.draft));
           notify(null);
           open("");
           check2([]);
@@ -1048,12 +1171,25 @@
         function modify(next) {
           try {
             validate(next, parent);
-            setDraft(next);
+            setHistory(revise(history, "edit", next));
             bump((n) => n + 1);
             notify(null);
           } catch {
             notify("invalid");
           }
+        }
+        function step(action2) {
+          setHistory(revise(history, action2));
+          bump((n) => n + 1);
+          notify(action2 === "undo" ? "undone" : "redone");
+          check2([]);
+          if (panel !== "diff" && panel !== "example") open("");
+        }
+        function clearFilters() {
+          filter("all");
+          scope("check");
+          find("");
+          check2([]);
         }
         function preview() {
           open("diff");
@@ -1065,6 +1201,7 @@
             const next = saveDraft(localStorage, globalKey, key, saved, draft);
             if (!next) return setConflict(true);
             baseline(next);
+            setHistory(editHistory(next.draft));
             notify("saved");
             open("");
           } catch {
@@ -1102,10 +1239,10 @@
         const close = () => {
           if (!dirty || window.confirm(t("discard"))) onClose();
         };
-        return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.1"), /* @__PURE__ */ React.createElement("b", null, t("notice")), onClose && /* @__PURE__ */ React.createElement(Button, { onClick: close, "aria-label": t("close") }, "×")), /* @__PURE__ */ React.createElement("p", null, t("boundary"), " ", space ? space.title || t("local") : t("noWorkspace")), /* @__PURE__ */ React.createElement("nav", { className: "pg-line" }, ["global", "local", "grants"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: tab === k, "aria-pressed": tab === k, disabled: !space && k !== "global", onClick: () => tab !== k && reset(k) }, t(k))), tab !== "grants" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement("small", { role: "status" }, dirty && t("dirty")), /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict, active: dirty, onClick: preview }, t(panel === "diff" ? "diff" : "save")))), saved.stale?.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("stale"), " · ", saved.stale.length), message && /* @__PURE__ */ React.createElement("div", { role: "status", className: "pg-box" }, t(message), " ", message === "conflict" && /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload"))), tab === "grants" ? !conflict && /* @__PURE__ */ React.createElement(Grants, { ...{ t, items, item, select, result, mock }, space: space.workspaceId }) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t(local ? "localHint" : "generalHint")), /* @__PURE__ */ React.createElement(SettingGuide, { t }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, ["new", "batch", "diff", "transfer"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: k === panel, onClick: () => toggle(k) }, t(k))), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+        return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.3"), /* @__PURE__ */ React.createElement("b", null, t("notice")), onClose && /* @__PURE__ */ React.createElement(Button, { onClick: close, "aria-label": t("close") }, "×")), /* @__PURE__ */ React.createElement("p", null, t("boundary"), " ", space ? space.title || t("local") : t("noWorkspace")), /* @__PURE__ */ React.createElement("nav", { className: "pg-line" }, ["global", "local", "grants"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: tab === k, "aria-pressed": tab === k, disabled: !space && k !== "global", onClick: () => tab !== k && reset(k) }, t(k))), tab !== "grants" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement("small", { role: "status" }, dirty && t("dirty")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.past.length, onClick: () => step("undo") }, t("undo")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.future.length, onClick: () => step("redo") }, t("redo")), /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict, active: dirty, onClick: preview }, t(panel === "diff" ? "diff" : "save")))), saved.stale?.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("stale"), " · ", saved.stale.length), message && /* @__PURE__ */ React.createElement("div", { role: "status", className: "pg-box" }, t(message), " ", message === "conflict" && /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload"))), tab === "grants" ? !conflict && /* @__PURE__ */ React.createElement(Grants, { ...{ t, items, item, select, result, mock }, space: space.workspaceId, configure: () => reset("local") }) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t(local ? "localHint" : "generalHint")), /* @__PURE__ */ React.createElement(SettingGuide, { t }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { active: panel === "example", "aria-expanded": panel === "example", onClick: () => toggle("example") }, t("tryDocs")), ["new", "batch", "diff", "transfer"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: k === panel, onClick: () => toggle(k) }, t(k))), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
           modify({ ...draft, rules: {} });
           open("diff");
-        } }, t(local ? "resetLocal" : "reset"))), panel === "new" && /* @__PURE__ */ React.createElement("form", { className: "pg-box pg-line", onSubmit: add }, /* @__PURE__ */ React.createElement("input", { name: "title", "aria-label": t("name"), placeholder: t("name"), maxLength: 48, required: true }), /* @__PURE__ */ React.createElement("select", { name: "kind", "aria-label": t("kind") }, ["document", "folder", "table"].map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, t(k)))), /* @__PURE__ */ React.createElement("input", { name: "path", "aria-label": t("path"), placeholder: t("path"), maxLength: 180 }), /* @__PURE__ */ React.createElement("button", { className: "pg-btn", type: "submit" }, t("new")), /* @__PURE__ */ React.createElement("small", null, t("localOnly"))), panel === "batch" && /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box" }, t("selected"), " ", selected.length, /* @__PURE__ */ React.createElement(Pick, { t, label: t("action"), options: actions, value: action, set: (v) => {
+        } }, t(local ? "resetLocal" : "reset"))), panel === "example" && /* @__PURE__ */ React.createElement(Example, { t, close: () => open("") }), panel === "new" && /* @__PURE__ */ React.createElement("form", { className: "pg-box pg-line", onSubmit: add }, /* @__PURE__ */ React.createElement("input", { name: "title", "aria-label": t("name"), placeholder: t("name"), maxLength: 48, required: true }), /* @__PURE__ */ React.createElement("select", { name: "kind", "aria-label": t("kind") }, ["document", "folder", "table"].map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, t(k)))), /* @__PURE__ */ React.createElement("input", { name: "path", "aria-label": t("path"), placeholder: t("path"), maxLength: 180 }), /* @__PURE__ */ React.createElement("button", { className: "pg-btn", type: "submit" }, t("new")), /* @__PURE__ */ React.createElement("small", null, t("localOnly"))), panel === "batch" && /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box" }, t("selected"), " ", selected.length, /* @__PURE__ */ React.createElement(Pick, { t, label: t("action"), options: actions, value: action, set: (v) => {
           choose(v);
           pick("");
         } }), /* @__PURE__ */ React.createElement(Pick, { t, label: t("batch"), empty: t("chooseBatch"), options: [local ? "inherit" : "unset", ...choices], value, set: pick }), /* @__PURE__ */ React.createElement(Button, { disabled: !selected.length || !value, onClick: () => {
@@ -1144,7 +1281,7 @@
         }, options: ["all", "file", "sys", "device", "app", "net", "out", "custom"] }), /* @__PURE__ */ React.createElement(Pick, { t, label: t("source"), value: source, set: (v) => {
           scope(v);
           check2([]);
-        }, options: ["check", "defaults", "global", ...local ? ["local"] : []] }), /* @__PURE__ */ React.createElement("small", null, rows.length, " / ", items.length, " · ", t("off"))), source !== "check" && /* @__PURE__ */ React.createElement("small", null, t("filterHint")), /* @__PURE__ */ React.createElement("div", { className: "pg-layout" }, /* @__PURE__ */ React.createElement("div", { className: "pg-scroll" }, /* @__PURE__ */ React.createElement("table", null, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", null, t("resource")), ["view", ...actions, "source"].map((k) => /* @__PURE__ */ React.createElement("th", { key: k }, t(k))))), /* @__PURE__ */ React.createElement("tbody", null, rows.map((x) => {
+        }, options: ["check", "defaults", "global", ...local ? ["local"] : []] }), (category !== "all" || source !== "check" || search) && /* @__PURE__ */ React.createElement(Button, { onClick: clearFilters }, t("clearFilters")), /* @__PURE__ */ React.createElement("small", null, rows.length, " / ", items.length, " · ", t("off"))), source !== "check" && /* @__PURE__ */ React.createElement("small", null, t("filterHint")), /* @__PURE__ */ React.createElement("div", { className: "pg-layout" }, /* @__PURE__ */ React.createElement("div", { className: "pg-scroll" }, /* @__PURE__ */ React.createElement("table", null, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", null, t("resource")), ["view", ...actions, "source"].map((k) => /* @__PURE__ */ React.createElement("th", { key: k }, t(k))))), /* @__PURE__ */ React.createElement("tbody", null, rows.map((x) => {
           const r = effective(x);
           return /* @__PURE__ */ React.createElement("tr", { key: x.id, "data-selected": x.id === item.id, onClick: () => select(x.id) }, /* @__PURE__ */ React.createElement("td", null, /* @__PURE__ */ React.createElement("label", { onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("input", { "aria-label": nameOf(x, t), type: "checkbox", checked: selected.includes(x.id), onChange: (e) => check2(e.target.checked ? [...selected, x.id] : selected.filter((k) => k !== x.id)) })), /* @__PURE__ */ React.createElement("button", { type: "button", className: "pg-btn pg-name" }, nameOf(x, t))), ["view", ...actions].map((k) => /* @__PURE__ */ React.createElement("td", { key: k, "data-state": r[k] ?? "unset" }, format(r[k], t))), /* @__PURE__ */ React.createElement("td", null, t(from(x))));
         }))), !rows.length && /* @__PURE__ */ React.createElement("p", null, t("empty"))), current && /* @__PURE__ */ React.createElement(

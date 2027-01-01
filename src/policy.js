@@ -78,7 +78,9 @@ function applyLayer(item, base, patch) {
   if (result.hard || (noSendDemo(item.id) && result.send !== undefined)) result.send = 'deny'
   if (result.view === 'HIDDEN') for (const key of actions) result[key] = 'deny'
   if (['EMPTY','MOCK','MINIMAL'].includes(result.view)) result.write = 'deny'
-  if (result.view === 'LOCKED' && result.read === 'allow') result.read = 'ask'
+  if (result.view === 'LOCKED') {
+    for (const key of ['read','send']) if (result[key] === 'allow') result[key] = 'ask'
+  }
   if (result.purposes?.length === 0) result.send = 'deny'
   return result
 }
@@ -166,4 +168,18 @@ export function ruleSource(id, layer, parent, local) {
 export function visibleSelection(rows, active, checked) {
   const ids = new Set(rows.map(x => x.id))
   return { current:rows.find(x => x.id === active) ?? rows[0], selected:checked.filter(k => ids.has(k)) }
+}
+
+// In-memory edits only. Loading or committing a layer starts a new history.
+export function editHistory(draft) {
+  return {past:[], draft, future:[]}
+}
+export function revise(history, action, next) {
+  const {past, draft, future} = history
+  if (action === 'undo') return past.length
+    ? {past:past.slice(0,-1), draft:past.at(-1), future:[draft,...future]} : history
+  if (action === 'redo') return future.length
+    ? {past:[...past,draft], draft:future[0], future:future.slice(1)} : history
+  if (action !== 'edit' || equal(draft,next)) return history
+  return {past:[...past.slice(-19),draft], draft:next, future:[]}
 }

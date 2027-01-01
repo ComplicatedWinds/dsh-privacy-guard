@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "dsh-security-guard",
-    "description": "Set rules for files, system information and device details by workspace. Preview visibility, review expanded access or try temporary grants. Simulation only. No access or transfers are blocked."
+    "description": "Open the sidebar shield and choose “Try a sample document” under General. Preview selected lines, review workspace rules and simulate temporary grants. The simulation reads no live files, sends no content and blocks no real access. Local drafts remain after disabling the plugin."
   }
 }

@@ -1,13 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ruleSource, togglePurpose, loadWorkspace, visibleSelection, actions, builtins, fields, modes, uses, choices, resources, blank, change, importDraft, resolve, template, validate, workspace } from '../src/policy.js'
-import { decide, expire, grantKey, issue, sampleOf, tableSample } from '../src/simulate.js'
+import { editHistory, revise, ruleSource, togglePurpose, loadWorkspace, visibleSelection, actions, builtins, fields, modes, uses, choices, resources, blank, change, importDraft, resolve, template, validate, workspace } from '../src/policy.js'
+import { remainingTime, excerpts, outboundSample, execute, decide, expire, grantKey, issue, sampleOf, tableSample } from '../src/simulate.js'
 import { decision, expansions, saveDraft } from '../src/review.js'
 import { strings } from '../src/strings.js'
 const resource = id => builtins.find(x => x.id === id)
 const base = id => resolve(resource(id),blank())
 const q = {workspace:'w1',task:'demo',tool:'reader',id:'docs',action:'read',target:null,purpose:null,part:null}
-const send = {...q,action:'send',target:'demoA',purpose:'infer',part:'first'}
+const send = {...q,action:'send',target:'demoA',purpose:'infer',part:'1'}
 const rule = {view:'REAL',read:'ask',send:'deny',purposes:['infer']}
 
 test('a view override cannot revive access hidden by the parent', () => {
@@ -277,7 +277,8 @@ test('packaged entry points and metadata agree', async () => {
   const read = filename => readFile(new URL('../'+filename,import.meta.url),'utf8')
   const pkg = JSON.parse(await read('package.json'))
   const host = await import('../index.js')
-  assert.equal(pkg.version,'0.0.1')
+  assert.equal(pkg.version,'0.0.3')
+  assert.equal(pkg.author,'bihongcue876')
   assert.equal(host.name,pkg.name)
   assert.equal(typeof host.apply,'function')
   const patch = await read(pkg['dsh'].bundle.patch)
@@ -310,4 +311,162 @@ test('README example requires approval for one read without setting outbound acc
   assert.equal(decide(effective,q,sample,expire([g],g.key)),'ask')
   assert.equal(decide(effective,send,sample),'unset')
   assert.equal(issue(effective,send,sample,'once'),null)
+})
+
+test('undo and redo treat a batch as one edit and leave the saved layer alone', () => {
+  const original = change(blank(),'docs','read','deny')
+  const batch = ['docs','history'].reduce((d,id) => change(d,id,'read','ask'),original)
+  const edited = revise(editHistory(original),'edit',batch)
+  const back = revise(edited,'undo')
+  assert.deepEqual(back.draft,original)
+  assert.equal(back.draft.rules.docs.read,'deny')
+  assert.equal(revise(back,'undo'),back)
+  assert.deepEqual(revise(back,'redo').draft,batch)
+  assert.equal(revise(back,'edit',original),back)
+  assert.equal(revise(back,'edit',blank()).future.length,0)
+  assert.deepEqual(editHistory(batch),{draft:batch,past:[],future:[]})
+})
+
+test('only the last 20 draft changes are kept', () => {
+  let h = editHistory(blank())
+  for (let i=0;i<25;i++) h = revise(h,'edit',change(h.draft,'docs','read',choices[i%3]))
+  assert.equal(h.past.length,20)
+  for (let i=0;i<21;i++) h = revise(h,'undo')
+  assert.equal(h.draft.rules.docs.read,choices[4%3])
+  assert.equal(h.future.length,20)
+})
+
+test('both sample documents share only selected lines in source order', () => {
+  const doc = resource('docs'), demo = {...rule,view:'MOCK',send:'ask'}
+  for (const lang of Object.values(strings)) {
+    const raw = lang.exampleText
+    const lines = excerpts(doc,demo,raw)
+    assert.equal(lines.length,3)
+    const empty = outboundSample(doc,demo,raw)
+    assert.equal(decide(demo,{...send,part:empty.part},empty.sample),'needLines')
+    assert.equal(issue(demo,{...send,part:empty.part},empty.sample,'once'),null)
+    const {sample,part} = outboundSample(doc,demo,raw,[3,1,3,42])
+    assert.equal(part,'1, 3')
+    assert.equal(sample,lines[0].text+'\n'+lines[2].text)
+    assert.ok(!sample.includes('B17'))
+    const query = {...send,part}, g = issue(demo,query,sample,'once')
+    assert.equal(decide(demo,query,sample,[g]),'granted')
+    assert.equal(decide(demo,q,raw,[g]),'ask')
+    assert.equal(decide(demo,{...query,part:'3'},sample,[g]),'ask')
+    assert.equal(decide(demo,{...query,target:'proxy'},sample,[g]),'unknownTarget')
+  }
+})
+
+test('blank lines keep their numbers and tables retain the share filter', () => {
+  const doc = resource('docs'), r = {view:'MOCK'}
+  const raw = 'A\r\n  \r\nB\rC'
+  assert.deepEqual(outboundSample(doc,r,raw,[1,2,4]),{part:'1, 4',sample:'A\nC'})
+  assert.deepEqual(outboundSample(doc,r,raw,[2]),{part:'',sample:null})
+  assert.deepEqual(outboundSample(doc,r,'plain'),{part:null,sample:'plain'})
+  const rows = [{name:'ok',view:'MOCK',type:'text',value:'A',share:true},{name:'omit',type:'text',view:'MOCK',value:'B17',share:false}]
+  const table = {kind:'table'}, mock = JSON.stringify(rows,null,2)
+  assert.deepEqual(excerpts(table,r,mock),[])
+  assert.deepEqual(JSON.parse(outboundSample(table,r,mock,[1,2]).sample),{ok:'A'})
+  assert.deepEqual(outboundSample(doc,{view:'HIDDEN'},raw,[1]),{part:null,sample:null})
+})
+
+test('approved samples and rules cannot be swapped after approval', () => {
+  const granted = issue(rule,send,'selected','task')
+  assert.equal(decide(rule,send,'replacement',[granted]),'deny')
+  assert.equal(decide({...rule,send:'ask'},send,'selected',[granted]),'ask')
+  assert.equal(decide({...rule,purposes:['infer','sync']},send,'selected',[granted]),'deny')
+  assert.equal(decide({...rule,view:'MOCK'},send,'selected',[granted]),'deny')
+  assert.equal(decide({...rule,hard:true},send,'selected',[granted]),'hard')
+  assert.ok(!granted.key.includes('selected'))
+  const read = issue(rule,q,'original','session')
+  assert.equal(decide(rule,q,'other',[read]),'ask')
+})
+
+test('only a matching execution consumes a one-time grant', () => {
+  const once = issue(rule,send,'A','once'), task = issue(rule,q,'A','task')
+  const blocked = execute(rule,send,'B',[once,task])
+  assert.deepEqual(blocked,{result:'deny',grants:[once,task],consumed:false})
+  const run = execute(rule,send,'A',blocked.grants)
+  assert.deepEqual(run,{result:'granted',grants:[task],consumed:true})
+  assert.equal(execute(rule,send,'A',run.grants).result,'deny')
+  assert.deepEqual(execute(rule,q,'A',run.grants),{...run,consumed:false})
+})
+
+test('locked documents require separate review for reading and sending', () => {
+  const r = {...rule,view:'LOCKED',read:'allow',send:'allow'}
+  const layer = {...blank(),rules:{docs:r}}
+  const effective = resolve(resource('docs'),layer)
+  assert.equal(effective.read,'ask')
+  assert.equal(effective.send,'ask')
+  assert.equal(decide(r,send,'test'),'ask')
+  const approval = issue(effective,q,'test','session')
+  assert.equal(decide(effective,send,'test',[approval]),'ask')
+  assert.equal(decide(effective,q,'test',[approval]),'granted')
+  assert.equal(resolve(resource('docs'),change(blank(),'docs','view','LOCKED')).send,undefined)
+})
+
+test('invalid sharing flags and unsafe integer fields stop sample preview', () => {
+  const row = {name:'id',type:'number',value:1,view:'MOCK',share:true}
+  for (const patch of [{value:2**53},{share:'true'},{type:'enum',value:'x',options:['x',2]}]) {
+    assert.throws(() => tableSample(JSON.stringify([{...row,...patch}]),true))
+  }
+  const id = '9007199254740993'
+  assert.deepEqual(JSON.parse(tableSample(JSON.stringify([{...row,type:'text',value:id}]),true)),{id})
+})
+
+test('the countdown and grant use the same deadline, including the final millisecond', () => {
+  const now = 5000, g = issue(rule,q,'sample','minutes',now)
+  assert.equal(remainingTime(g.until,now),'15:00')
+  assert.equal(remainingTime(g.until,now+1000),'14:59')
+  assert.equal(remainingTime(g.until,g.until-1),'00:01')
+  assert.equal(remainingTime(g.until,g.until),'00:00')
+  assert.equal(remainingTime(g.until,g.until+500),'00:00')
+  assert.equal(remainingTime(Infinity,now),null)
+  assert.equal(execute(rule,q,'sample',[g],g.until-1).result,'granted')
+  assert.deepEqual(execute(rule,q,'sample',[g],g.until),{result:'ask',grants:[],consumed:false})
+})
+
+test('the quick start shares only lines one and three and prompts again after use', () => {
+  const d = resource('docs'), raw = strings.zh.exampleText
+  const saved = {...blank(),rules:{docs:{view:'MOCK',read:'ask',send:'ask',purposes:['infer']}}}
+  const r = resolve(d,blank(),importDraft(template(saved),blank()))
+  const {sample,part} = outboundSample(d,r,raw,[3,1])
+  const query = {...send,part}
+  assert.equal(Buffer.byteLength(sample),70)
+  assert.equal(part,'1, 3')
+  assert.doesNotMatch(sample,/B17/)
+  assert.equal(decide(r,query,sample),'ask')
+  const g = issue(r,query,sample,'once')
+  assert.equal(decide(r,{...query,target:'proxy'},sample,[g]),'unknownTarget')
+  const first = execute(r,query,sample,[g])
+  assert.deepEqual(first,{result:'granted',grants:[],consumed:true})
+  assert.equal(decide(r,query,sample,first.grants),'ask')
+  assert.equal(execute({...r,send:'allow'},query,sample,[]).consumed,false)
+})
+
+test('ending a task keeps only the session approval even with a pending timer', () => {
+  const g = ['task','session','minutes','once'].map((k,i)=>issue(rule,{...q,tool:'tool'+i},'text',k,100))
+  const kept = expire(g,'task',110)
+  assert.deepEqual(kept,[g[1]])
+  assert.deepEqual(expire(kept,'session',111),[])
+})
+
+test('example read includes the internal note but cannot authorize any transfer', () => {
+  const raw = strings.zh.exampleText, item = resource('docs')
+  const r = {view:'MOCK',read:'ask',send:'ask',purposes:['infer']}
+  const full = sampleOf(item,r,raw), {sample,part} = outboundSample(item,r,raw,[1,3])
+  const g = issue(r,q,full,'session')
+  assert.equal(decide(r,q,full,[g]),'granted')
+  assert.match(full,/B17/)
+  assert.doesNotMatch(sample,/B17/)
+  assert.equal(decide(r,{...send,part},sample,[g]),'ask')
+  assert.equal(decide(r,{...send,part:'1, 2, 3'},full,[g]),'ask')
+})
+
+test('a timed grant expiring on one service does not consume another approval', () => {
+  const a = issue(rule,send,'sample','minutes',10)
+  const query = {...send,target:'demoB'}
+  const b = issue(rule,query,'sample','once',20)
+  assert.deepEqual(expire([a,b],null,a.until),[b])
+  assert.deepEqual(execute(rule,query,'sample',[a,b],a.until),{result:'granted',grants:[],consumed:true})
 })
