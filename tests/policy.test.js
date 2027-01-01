@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { editHistory, revise, ruleSource, togglePurpose, loadWorkspace, visibleSelection, actions, builtins, fields, modes, uses, choices, resources, blank, change, importDraft, resolve, template, validate, workspace } from '../src/policy.js'
-import { remainingTime, excerpts, outboundSample, execute, decide, expire, grantKey, issue, sampleOf, tableSample } from '../src/simulate.js'
-import { decision, expansions, saveDraft } from '../src/review.js'
+import { sampleView, lineSelection, remainingTime, excerpts, outboundSample, execute, decide, expire, grantKey, issue, sampleOf, tableSample } from '../src/simulate.js'
+import { workspaceSnapshot, workspaceRisks, rememberEditor, resumeEditor, decision, expansions, saveDraft } from '../src/review.js'
 import { strings } from '../src/strings.js'
 const resource = id => builtins.find(x => x.id === id)
 const base = id => resolve(resource(id),blank())
@@ -277,7 +277,7 @@ test('packaged entry points and metadata agree', async () => {
   const read = filename => readFile(new URL('../'+filename,import.meta.url),'utf8')
   const pkg = JSON.parse(await read('package.json'))
   const host = await import('../index.js')
-  assert.equal(pkg.version,'0.0.3')
+  assert.equal(pkg.version,'0.0.4')
   assert.equal(pkg.author,'bihongcue876')
   assert.equal(host.name,pkg.name)
   assert.equal(typeof host.apply,'function')
@@ -469,4 +469,173 @@ test('a timed grant expiring on one service does not consume another approval', 
   const b = issue(rule,query,'sample','once',20)
   assert.deepEqual(expire([a,b],null,a.until),[b])
   assert.deepEqual(execute(rule,query,'sample',[a,b],a.until),{result:'granted',grants:[],consumed:true})
+})
+
+const docsLayer = docs => ({...blank(),rules:{docs}})
+
+test('a local block survives template round trips under the same global block', () => {
+  const local = docsLayer({send:'allow',hard:true})
+  const general = docsLayer({...rule,hard:true})
+  const copy = importDraft(template(local),local,general)
+  assert.deepEqual(copy,local)
+  const after = resolve(resource('docs'),docsLayer(rule),copy)
+  assert.equal(decide(after,send,'text'),'hard')
+  assert.equal(issue(after,send,'text','once'),null)
+  assert.deepEqual(importDraft(template(local),blank(),general),docsLayer({hard:true}))
+  assert.throws(() => importDraft(template(docsLayer({hard:false})),copy,general))
+})
+
+test('a matching template respects explicit overrides while new fields inherit', () => {
+  const parent = docsLayer({read:'deny',purposes:[],list:'ask'})
+  const local = docsLayer({read:'deny',purposes:[]})
+  const copy = importDraft(template(parent),local,parent)
+  assert.deepEqual(copy,local)
+  const after = resolve(resource('docs'),docsLayer({read:'allow',purposes:['infer']}),copy)
+  assert.equal(after.read,'deny')
+  assert.deepEqual(after.purposes,[])
+})
+
+test('general changes identify actual workspace action expansions and respect local blocks', () => {
+  const hidden = docsLayer({view:'HIDDEN'})
+  const after = docsLayer({view:'REAL',read:'deny',send:'deny'})
+  const a = docsLayer({read:'allow',send:'allow',purposes:['infer']})
+  const b = docsLayer({read:'deny',send:'allow',hard:true})
+  const rows = [[encodeURIComponent('项目/A'),JSON.stringify(a)],['b',JSON.stringify(b)]]
+  const risks = workspaceRisks(rows,hidden,after).filter(x => actions.includes(x.field) && x.to === 'allow')
+  assert.deepEqual(risks.map(x=>[x.workspaceId,x.item.id,x.field,x.from,x.to]),[
+    ['项目/A','docs','read','deny','allow'],['项目/A','docs','send','deny','allow']
+  ])
+  assert.deepEqual(workspaceRisks(rows,after,hidden),[])
+  assert.deepEqual(workspaceRisks(rows,after,after),[])
+})
+
+test('damaged workspace drafts are flagged without hiding other changes', () => {
+  const rows = [['missing','{'],['bad%','{}'],['ok',JSON.stringify(docsLayer({send:'allow'}))]]
+  const risks = workspaceRisks(rows,docsLayer({hard:true}),blank())
+  assert.deepEqual(risks.slice(0,2).map(x=>x.field),['unreadable','unreadable'])
+  assert.ok(risks.some(x=>x.workspaceId === 'ok' && x.field === 'send' && x.to === 'allow'))
+})
+
+test('saving general rules rechecks the exact workspace set and ignores unrelated storage', () => {
+  const data = new Map([['g:z','{}'],['other','private'],['g:a','{}']])
+  const storage = {get length(){return data.size}, key:i=>[...data.keys()][i],
+    getItem:k=>{ assert.notEqual(k,'other'); return data.get(k) ?? null },setItem:(k,v)=>data.set(k,v)}
+  const snapshot = workspaceSnapshot(storage,'g')
+  assert.deepEqual(snapshot,[['a','{}'],['z','{}']])
+  const save = () => saveDraft(storage,'g','g',{raw:null,text:null},blank(),snapshot)
+  data.set('g:b','{}'); assert.equal(save(),null)
+  data.delete('g:b'); data.delete('g:a'); assert.equal(save(),null)
+  data.set('g:a','new'); assert.equal(save(),null); assert.ok(!data.has('g'))
+  data.set('g:a','{}'); data.set('other','changed'); assert.ok(save())
+  assert.equal(data.get('g'),JSON.stringify(blank()))
+})
+
+test('all six line endings isolate unselected internal notes, including mixed text', () => {
+  const doc=resource('docs'), r={...rule,view:'MOCK'}
+  for (const separator of ['\r\n','\r','\n','\u0085','\u2028','\u2029']) {
+    const text='share'+separator+'B17\nlast'
+    assert.deepEqual(outboundSample(doc,r,text,[1,3]),{part:'1, 3',sample:'share\nlast'})
+    assert.deepEqual(outboundSample(doc,r,'share'+separator+'B17'),{part:'',sample:null})
+  }
+})
+
+test('ranges accept Chinese commas, preserve source numbers and reject partial selections', () => {
+  const doc=resource('docs'), r={...rule,view:'MOCK'}, raw='A\nB17\nC\n  \nE'
+  const lines=excerpts(doc,r,raw)
+  const selected=lineSelection('3 - 5， 1,3',lines)
+  assert.deepEqual(selected,[1,3,5])
+  assert.deepEqual(outboundSample(doc,r,raw,selected),{part:'1, 3, 5',sample:'A\nC\nE'})
+  assert.deepEqual(lineSelection('  ',lines),[])
+  for (const text of ['1,','1,2x','0','1, 5-3','1-4','4-5','1, 99','1-9999999999999999999']) {
+    const value=lineSelection(text,lines)
+    assert.equal(value,null)
+    const {part,sample}=outboundSample(doc,r,raw,value ?? [])
+    assert.equal(decide(r,{...send,part},sample),'needLines')
+  }
+})
+
+test('restoring a boolean initializes false and never silently opts in to sharing', () => {
+  const original={name:'flag',type:'boolean',view:'MOCK',value:true,share:true}
+  for (const view of ['HIDDEN','EMPTY']) {
+    const hidden = {...original,...sampleView(original,view)}
+    assert.equal(hidden.value,undefined)
+    const restored = {...hidden,...sampleView(hidden,'MOCK')}
+    assert.equal(restored.share,false)
+    assert.deepEqual(JSON.parse(tableSample(JSON.stringify([restored]),false)),{flag:false})
+    assert.throws(()=>tableSample(JSON.stringify([restored]),true))
+  }
+})
+
+test('a suspended session restores only its own draft, samples and undo state', () => {
+  const panels = new Map(), saved={draft:blank(),raw:null,text:null}
+  const history=revise(editHistory(saved.draft),'edit',docsLayer({read:'ask'}))
+  const entry={tab:'local',saved,history,active:'docs',mocks:{docs:'demo'},text:'template',grants:['private']}
+  rememberEditor(panels,'a/w',entry)
+  for (const scope of ['a/x','b/w']) assert.deepEqual(resumeEditor(panels,scope,()=>saved),{tab:'global',saved})
+  const resumed=resumeEditor(panels,'a/w',tab=>{assert.equal(tab,'local'); return saved})
+  assert.ok(resumed.dirty && !resumed.conflict)
+  assert.deepEqual(resumed.history,history); assert.equal(resumed.mocks.docs,'demo')
+  assert.equal(resumed.text,'template'); assert.ok(!('grants' in resumed))
+  for (const diff of [{text:'changed'},{raw:'changed'},{failed:'key'}]) {
+    const stale=resumeEditor(panels,'a/w',()=>({...saved,...diff}))
+    assert.ok(stale.conflict); assert.equal(stale.history,history)
+  }
+  rememberEditor(panels,'a/w',{...entry,history:editHistory(blank()),mocks:{},text:''})
+  assert.equal(panels.size,0)
+})
+
+test('leaving a simulation retains only example inputs and reloads current policies', () => {
+  const panels=new Map(), saved={draft:blank(),raw:null,text:null}
+  rememberEditor(panels,'a',{tab:'grants',saved,history:editHistory(blank()),mocks:{docs:'demo'},grants:['never']})
+  const current={...saved,text:'changed',draft:docsLayer({read:'deny'})}
+  const resumed=resumeEditor(panels,'a',()=>current)
+  assert.equal(resumed.tab,'local'); assert.equal(resumed.saved,current)
+  assert.equal(resumed.mocks.docs,'demo'); assert.equal(resumed.grants,undefined)
+})
+
+test('dropping a workspace block requires review even under a general block', () => {
+  const hard = docsLayer({hard:true})
+  assert.deepEqual(expansions(hard,hard,blank()).map(x=>x.field),['hard'])
+  assert.deepEqual(expansions(hard,hard,hard),[])
+})
+
+test('pasted line breaks or overlong ranges cannot silently select different rows', () => {
+  const lines = Array.from({length:15},(_,i)=>({line:i+1}))
+  for (const input of ['1\n3','1\r\n3','1\u20283','1,\u00853','1,'.repeat(17000)+'3']) {
+    assert.equal(lineSelection(input,lines),null)
+  }
+  assert.deepEqual(lineSelection('13',lines),[13])
+})
+
+test('workspace review names newly retired overrides without repeating stale or unrelated entries', () => {
+  const item = {id:'custom-12345678-1234-1234-1234-123456789012',kind:'folder',path:'team',title:'Team'}
+  const old = 'custom-12345678-1234-1234-1234-123456789013'
+  const other = {...item,id:'custom-12345678-1234-1234-1234-123456789014'}
+  const before = validate({...blank(),custom:[item,other]})
+  const after = validate({...blank(),custom:[other]})
+  const local = change(change(blank(),old,'read','allow'),item.id,'read','deny')
+  const rows = [['project%2FA',JSON.stringify(local)],['b',JSON.stringify(change(blank(),other.id,'read','ask'))],['c',JSON.stringify(blank())]]
+  const copy = JSON.stringify(rows)
+  assert.deepEqual(workspaceRisks(rows,before,after),[{workspaceId:'project/A',item,field:'overrideLost'}])
+  assert.deepEqual(workspaceRisks(rows,after,after),[])
+  assert.equal(JSON.stringify(rows),copy)
+})
+
+test('template import replaces named fields only and preserves a separate block', () => {
+  const local = docsLayer({read:'allow',list:'ask',hard:true})
+  const imported = importDraft(template(docsLayer({read:'deny'})),local)
+  assert.deepEqual(imported,docsLayer({read:'deny',list:'ask',hard:true}))
+  assert.equal(local.rules.docs.read,'allow')
+})
+
+test('template input alone survives a return from simulation with a clean draft', () => {
+  const editors=new Map(), saved={draft:blank(),raw:null,text:null}
+  const text=template(docsLayer({list:'ask'}))
+  for (const tab of ['global','local','grants']) {
+    rememberEditor(editors,'s',{tab,saved,history:editHistory(saved.draft),mocks:{},text})
+    const resumed=resumeEditor(editors,'s',()=>saved)
+    assert.equal(resumed.text,text)
+    assert.equal(resumed.tab,tab === 'grants' ? 'local' : tab)
+    assert.equal(resumed.dirty,false)
+  }
 })

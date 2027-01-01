@@ -17,6 +17,8 @@
 .pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}
 .pg-root .pg-example{margin-block:10px;border-inline-start:3px solid var(--brand)}
 .pg-root .pg-excerpts>div{flex:1 0 100%;min-width:0;max-height:22vh;overflow:auto}
+.pg-root .pg-excerpts .pg-range{flex:1 1 100%;min-width:0;flex-wrap:wrap;cursor:text}
+.pg-root .pg-range textarea{flex:1 1 160px;min-width:0}
 .pg-root .pg-excerpts label{align-items:baseline;flex-wrap:nowrap;padding:4px;cursor:pointer}
 .pg-root .pg-excerpts label:hover{background:var(--soft)}.pg-root .pg-excerpts input{flex-shrink:0}
 .pg-root .pg-excerpts span{white-space:pre-wrap;overflow-wrap:anywhere}.pg-grants select{max-width:100%}

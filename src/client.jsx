@@ -1,6 +1,6 @@
 import { editHistory, revise, ruleSource, togglePurpose, noSendDemo, visibleSelection, loadWorkspace, actions, modes, choices, uses, fields, blank, resources, validate, equal, change, resolve, template, importDraft, workspace } from './policy.js'
-import { remainingTime, execute, excerpts, outboundSample, decide, durations, sampleOf, issue, expire } from './simulate.js'
-import { expansions, decision, saveDraft } from './review.js'
+import { sampleView, lineSelection, remainingTime, execute, excerpts, outboundSample, decide, durations, sampleOf, issue, expire } from './simulate.js'
+import { workspaceSnapshot, workspaceRisks, rememberEditor, resumeEditor, expansions, decision, saveDraft } from './review.js'
 import { strings } from './strings.js'
 import css from './style.css' with { type: 'text' }
 
@@ -61,11 +61,11 @@ window.__ModuleLoader__.load({
           const value = ["string","boolean","number"].includes(typeof row.value) ? String(row.value) : ""
           return <fieldset key={i}><legend>{i+1}</legend>
             <input value={row.name} aria-label={t("field")} placeholder={t("field")} maxLength={40} onChange={e => editRow(i,{name:e.target.value})}/>
-            <Pick t={t} label={t("view")} options={["MOCK","EMPTY","HIDDEN"]} value={row.view} set={view => editRow(i,{view,share:false,value:undefined})}/>
+            <Pick t={t} label={t("view")} options={["MOCK","EMPTY","HIDDEN"]} value={row.view} set={view => editRow(i,sampleView(row,view))}/>
             {row.view !== "HIDDEN" && <>
               <Pick t={t} label={t("sampleKind")} options={["text","number","boolean","date","enum","array"]} value={type} set={k => editRow(i,{type:k==="array"?"list":k,value:k==="boolean"?false:k==="array"?[]:"",share:false})}/>
               {row.view === "MOCK" && (type === "boolean" ?
-                <Pick t={t} label={t("sampleValue")} options={["yes","no"]} value={row.value === true ? "yes" : "no"} set={v => editRow(i,{value:v === "yes"})}/> :
+                <Pick t={t} label={t("sampleValue")} options={["yes","no"]} empty={typeof row.value === "boolean" ? undefined : "—"} value={typeof row.value !== "boolean" ? "" : row.value ? "yes" : "no"} set={v => editRow(i,{value:v === undefined ? undefined : v === "yes"})}/> :
                 type === "enum" ? <>
                   <input aria-label={t("options")} placeholder={t("options")} value={options.join(",")} onChange={e => editRow(i,{options:e.target.value.split(","),value:undefined})}/>
                   <select aria-label={t("sampleValue")} value={value} onChange={e => editRow(i,{value:e.target.value})}><option value="">—</option>{options.map((o,j) => <option key={j} value={o}>{o}</option>)}</select>
@@ -141,7 +141,11 @@ window.__ModuleLoader__.load({
     }
     function Grants({t, items, item, select, result, mock, space, configure, demo = false}) {
       const [q,set] = useState({tool:'reader',action:demo?'send':'read',target:demo?'demoA':'proxy',purpose:'infer',duration:'once'})
-      const [selected,pickLines] = useState([])
+      const [selected,setSelected] = useState([])
+      const [range,setRange] = useState("")
+      function pickLines(next) {
+        setRange(next.join(", ")); setSelected(next); show(null)
+      }
       const [grants,update] = useState([])
       const [receipt,show] = useState(null)
       const [,tick] = useState(0)
@@ -164,6 +168,8 @@ window.__ModuleLoader__.load({
       const decision = decide(result,query,sample,grants)
       const eligible = ["deny","ask"].includes(decision)
       const permitted = ["allow","granted"].includes(decision)
+      const selectedLines = new Set(selected)
+      const invalidRange = range.trim() && !selected.length
       const showLines = lines.length > 0 && (eligible || permitted || decision === "needLines")
       function run() {
         const next = execute(result,query,sample,grants)
@@ -186,12 +192,18 @@ window.__ModuleLoader__.load({
         {outbound && <>{control("target",["proxy","demoA","demoB"])}{control("purpose",demo?["infer"]:uses)}</>}
         </div>
         {showLines && <fieldset className="pg-excerpts"><legend>{t("chooseLines")} · {selected.length} / {lines.length}</legend>
+          <label className="pg-range">{t("rangeLabel")}<textarea rows={1} value={range} placeholder="1, 3-5" aria-invalid={!!invalidRange}
+            onChange={e => {
+              const text = e.target.value
+              setRange(text); setSelected(lineSelection(text,lines) ?? []); show(null)
+            }}/></label>
+          {invalidRange && <small role="alert">{t("rangeInvalid")}</small>}
           <div>{lines.map(({line,text}) => <label key={line}>
-            <input type="checkbox" checked={selected.includes(line)} onChange={e => {
-              pickLines(e.target.checked ? [...selected,line] : selected.filter(n => n !== line));show(null)
+            <input type="checkbox" checked={selectedLines.has(line)} onChange={e => {
+              pickLines(e.target.checked ? [...selected,line].sort((a,b) => a-b) : selected.filter(n => n !== line))
             }}/><span>{line} · {text}</span>
           </label>)}</div>
-          <Button disabled={!selected.length} onClick={() => {pickLines([]);show(null)}}>{t("clearSelection")}</Button>
+          <Button disabled={!range} onClick={() => pickLines([])}>{t("clearSelection")}</Button>
         </fieldset>}
         <div className="pg-box">
           <div role="status" aria-atomic="true">
@@ -257,50 +269,69 @@ window.__ModuleLoader__.load({
         ? renderFactorySlot(reviewSlot,{expectedSession:session,request,backup},{fallback:backup})
         : backup
     }
-    function Center({t, space, onClose, session, renderFactorySlot}) {
+    function Center({t, space, onClose, session, renderFactorySlot, editors, scopeKey, spaces}) {
       const diff = useRef(null)
       const [revision,bump] = useState(0)
-      const [tab,switchTab] = useState('global')
+      const keyFor = tab => tab === 'global' ? globalKey : globalKey + ':' + encodeURIComponent(space.workspaceId)
+      const [initial] = useState(() => resumeEditor(editors,scopeKey,k => load(keyFor(k))))
+      const [tab,switchTab] = useState(initial.tab)
       const local = tab !== 'global'
-      const key = local ? globalKey + ':' + encodeURIComponent(space.workspaceId) : globalKey
-      const [saved,baseline] = useState(() => load(globalKey))
-      const [history,setHistory] = useState(() => editHistory(saved.draft))
+      const key = keyFor(tab)
+      const [saved,baseline] = useState(initial.saved)
+      const [history,setHistory] = useState(() => initial.history ?? editHistory(saved.draft))
       const {draft} = history
-      const [notice,notify] = useState(null)
-      const [conflict,setConflict] = useState(false)
+      const [notice,notify] = useState(initial.mocks ? "restored" : null)
+      const [conflict,setConflict] = useState(!!initial.conflict)
       const message = conflict ? "conflict" : notice
-      const [active,select] = useState("workspace")
+      const [active,select] = useState(initial.active ?? "workspace")
       const [checked,check] = useState([])
       const [category,filter] = useState("all")
       const [source,scope] = useState("check")
       const [search,find] = useState("")
-      const [panel,open] = useState("")
+      const [panel,open] = useState(initial.text ? "transfer" : "")
       React.useLayoutEffect(() => { if (panel === "diff") diff.current?.focus() },[panel])
-      const [text,edit] = useState("")
-      const [mocks,store] = useState({})
+      const [text,edit] = useState(initial.text ?? "")
+      const [mocks,store] = useState(initial.mocks ?? {})
+      React.useLayoutEffect(() => {
+        rememberEditor(editors,scopeKey,{tab,saved,history,active,mocks,text})
+      },[editors,scopeKey,tab,saved,history,active,mocks,text])
+      const otherEdits = [...editors.keys()].filter(k => k !== scopeKey).length
+      const impact = React.useMemo(() => {
+        if (local || panel !== "diff" || saved.failed || equal(saved.draft,draft)) return null
+        try {
+          const rows = workspaceSnapshot(localStorage,globalKey)
+          return {rows, risks:workspaceRisks(rows,saved.draft,draft)}
+        } catch { return {failed:true,risks:[]} }
+      },[local,panel,saved,draft])
       useEffect(() => {
         const externalChange = e => {
-          if (e.key === null || e.key === key || e.key === globalKey) setConflict(true)
+          if (e.key === null || e.key === key || e.key === globalKey || (!local && panel === "diff" && e.key.startsWith(globalKey + ":"))) setConflict(true)
         }
         window.addEventListener("storage",externalChange)
         return () => window.removeEventListener("storage",externalChange)
-      },[key])
+      },[key,local,panel])
       const [action,choose] = useState("send")
       const [value,pick] = useState("")
       const dirty = !equal(saved.draft,draft) || Boolean(saved.stale?.length)
       function reset(next = tab) {
         if (!equal(saved.draft,draft) && !window.confirm(t("discard"))) return
-        const nextKey = next === "global" ? globalKey : globalKey + ":" + encodeURIComponent(space.workspaceId)
-        const data = load(nextKey)
-        switchTab(next); setConflict(false); baseline(data); setHistory(editHistory(data.draft)); notify(null); open(""); check([]); edit("")
+        const data = load(keyFor(next))
+        switchTab(next); setConflict(false); baseline(data); setHistory(editHistory(data.draft)); notify(null); open(""); check([])
         filter("all"); scope("check"); find(""); pick("")
+      }
+      const transient = Boolean(text || Object.keys(mocks).length)
+      const close = () => {
+        if (otherEdits || transient) {
+          if (!window.confirm(t("discardAll"))) return
+        } else if (dirty && !window.confirm(t("discard"))) return
+        onClose()
       }
       if (saved.failed) return <div role="alert">{t("error")}
         <Button onClick={() => reset()}>{t("reload")}</Button>
         <Button onClick={() => {
           if (!window.confirm(t("checkClear"))) return
           try { localStorage.removeItem(saved.failed); reset() } catch { notify("error") }
-        }}>{t("clear")}</Button>{onClose && <Button onClick={onClose}>{t("close")}</Button>}</div>
+        }}>{t("clear")}</Button>{onClose && <Button data-pg-close="" onClick={close}>{t("close")}</Button>}</div>
       const parent = local ? saved.common : blank()
       const items = resources(parent,draft)
       const effective = x => resolve(x,parent,draft)
@@ -320,12 +351,19 @@ window.__ModuleLoader__.load({
         return lines
       })
       if (saved.stale?.length) changes.unshift(t("stale"), ...saved.stale)
-      const risks = expansions(parent, saved.draft, draft).map(({item:x,field,from,to}) => {
+      const riskLines = changes => changes.map(({item:x,field,from,to,workspaceId}) => {
+        const workspace = workspaceId === undefined ? null : spaces?.find(s => s.workspaceId === workspaceId)
+        const prefix = workspaceId === undefined ? "" : (workspace?.title ? workspace.title + " (" + workspaceId + ")" : workspaceId || t("local")) + " · "
+        if (field === "unreadable") return prefix + t("unreadable")
         const label = nameOf(x,t) + (x.path ? " (" + x.path + ")" : "")
-        const detail = field === "remove" ? t("riskRemoval") : field === "hard" ? t("riskHard")
+        const detail = field === "overrideLost" ? t("overrideLost") : field === "remove" ? t("riskRemoval")
+          : field === "hard" ? t("riskHard")
           : t(field) + "   " + format(from,t) + " → " + format(to,t)
-        return label + " · " + detail
+        return prefix + label + " · " + detail
       })
+      const direct = riskLines(expansions(parent,saved.draft,draft))
+      const indirect = riskLines(impact?.risks ?? [])
+      const riskCount = direct.length + indirect.length
       function modify(next) {
         try {
           validate(next,parent); setHistory(revise(history,"edit",next)); bump(n => n+1); notify(null)
@@ -345,8 +383,8 @@ window.__ModuleLoader__.load({
       }
       function commit() {
         try {
-          if (conflict) return
-          const next = saveDraft(localStorage,globalKey,key,saved,draft)
+          if (conflict || impact?.failed || (!local && !impact?.rows)) return
+          const next = saveDraft(localStorage,globalKey,key,saved,draft,impact?.rows)
           if (!next) return setConflict(true)
           baseline(next); setHistory(editHistory(next.draft)); notify("saved"); open("")
         } catch { bump(n => n+1); notify("error") }
@@ -367,16 +405,16 @@ window.__ModuleLoader__.load({
         } catch { notify("invalid") }
       }
       const toggle = k => open(panel === k ? "" : k)
-      const close = () => { if (!dirty || window.confirm(t("discard"))) onClose() }
       return <>
-        <div className="pg-line pg-head"><strong>{t("title")}</strong><small>0.0.3</small><b>{t("notice")}</b>
-          {onClose && <Button onClick={close} aria-label={t("close")}>×</Button>}</div>
+        <div className="pg-line pg-head"><strong>{t("title")}</strong><small>0.0.4</small><b>{t("notice")}</b>
+          {onClose && <Button data-pg-close="" onClick={close} aria-label={t("close")}>×</Button>}</div>
         <p>{t("boundary")} {space ? space.title || t("local") : t("noWorkspace")}</p>
         <nav className="pg-line">{["global","local","grants"].map(k => <Button key={k} active={tab === k} aria-pressed={tab===k} disabled={!space && k!=="global"} onClick={() => tab !== k && reset(k)}>{t(k)}</Button>)}
           {tab !== "grants" && <><span className="pg-grow"/><small role="status">{dirty && t("dirty")}</small>
           <Button disabled={!history.past.length} onClick={() => step("undo")}>{t("undo")}</Button>
           <Button disabled={!history.future.length} onClick={() => step("redo")}>{t("redo")}</Button>
           <Button disabled={!dirty || conflict} active={dirty} onClick={preview}>{t(panel === "diff" ? "diff" : "save")}</Button></>}</nav>
+        {otherEdits > 0 && <div className="pg-box" role="status">{t("pendingEditors")} · {otherEdits}</div>}
         {saved.stale?.length > 0 && <div className="pg-box" role="status">{t("stale")} · {saved.stale.length}</div>}
         {message && <div role="status" className="pg-box">{t(message)} {message === "conflict" && <Button onClick={() => reset()}>{t("reload")}</Button>}</div>}
         {tab === "grants" ? !conflict && <Grants {...{t,items,item,select,result,mock}} space={space.workspaceId} configure={() => reset("local")}/> : <>
@@ -403,20 +441,28 @@ window.__ModuleLoader__.load({
             }}>{t("apply")}</Button></div>}
           {panel === "diff" && <section className="pg-box" tabIndex={-1} ref={diff} aria-label={t("diff")}>
             <strong>{t("confirmation")}</strong><pre>{changes.join("\n") || t("none")}</pre>
-            {risks.length > 0 && <div className="pg-review">
-              <strong>{t("riskHeading")} · {risks.length}</strong> <small>{t("riskBefore")}</small>
-              <pre tabIndex={0}>{risks.join("\n")}</pre>
-              {!conflict && <Review key={revision} {...{t,session,renderFactorySlot,local}}
+            {impact?.failed && <p role="alert">{t("error")}</p>}
+            {impact?.rows && <p>{t("workspaceCheck")} · {impact.rows.length}</p>}
+            {riskCount > 0 && <div className="pg-review">
+              <strong>{t("riskHeading")} · {riskCount}</strong> <small>{t("riskBefore")}</small>
+              {direct.length > 0 && <pre tabIndex={0}>{direct.join("\n")}</pre>}
+              {indirect.length > 0 && <><strong>{t("workspaceImpact")}</strong><pre tabIndex={0}>{indirect.join("\n")}</pre></>}
+              {!conflict && !impact?.failed && <Review key={revision} {...{t,session,renderFactorySlot,local}}
                 subject={local ? t("local") + " · " + (space.title || space.workspaceId) : t("global")}
                 allow={commit} reject={() => {open("");notify("riskDenied")}}/>}
             </div>}
             <div className="pg-line">
-              {!risks.length && <Button disabled={!dirty || conflict} active={dirty} onClick={commit}>{t("saveReview")}</Button>}
+              {!riskCount && <Button disabled={!dirty || conflict || impact?.failed} active={dirty} onClick={commit}>{t("saveReview")}</Button>}
               <Button onClick={() => reset()}>{t("reload")}</Button>
             </div></section>}
-          {panel === "transfer" && <div className="pg-box"><p>{t("transferHelp")}</p>
+          {panel === "transfer" && <div className="pg-box">
+            <strong>{t("importTarget")} · {local ? t("local") + " · " + (space.title || space.workspaceId) : t("global")}</strong>
+            <p>{t("transferHelp")}</p>
             <textarea rows={5} value={text} aria-label={t("copy")} placeholder={t("copy")} maxLength={65536} onChange={e => edit(e.target.value)}/>
-            <div className="pg-line"><Button onClick={() => edit(template(draft))}>{t("export")}</Button>
+            <div className="pg-line"><Button onClick={() => {
+              const output = template(draft)
+              if (!text || text === output || window.confirm(t("replaceTemplate"))) edit(output)
+            }}>{t("export")}</Button>
             <Button onClick={() => {try {modify(importDraft(text,draft,parent));edit("");open("diff")} catch {notify("invalid")}}}>{t("import")}</Button></div></div>}
           <div className="pg-line"><input value={search} aria-label={t("search")} placeholder={t("search")} onChange={e => {find(e.target.value);check([])}}/>
             <Pick t={t} label={t("all")} value={category} set={v => {filter(v);check([])}} options={["all","file","sys","device","app","net","out","custom"]}/>
@@ -448,13 +494,15 @@ window.__ModuleLoader__.load({
       const watchSpaces = fn => spaces.subscribe(fn)
       ctx.slots.registerFactory({name:reviewSlot,scope:"session-maybe"},ScopedReview)
       function Settings({t,onClose,renderFactorySlot}) {
+        const editors = useRef(new Map()).current
         const list = useSyncExternalStore(watchSession,() => sessions.getSnapshot())
         const groups = useSyncExternalStore(watchSpaces,() => spaces.getSnapshot())
         const space = workspace(list,groups)
         const active = Object.values(list?.byId || {}).filter(s => s.retainedBy?.mainView > 0)
         const session = active.length === 1 ? active[0].id : undefined
+        const scopeKey = JSON.stringify([session,space?.workspaceId])
         return <div className="pg-root"><style>{css}</style>
-          <Center key={JSON.stringify([session,space?.workspaceId])} {...{t,space,onClose,session,renderFactorySlot}}/></div>
+          <Center key={scopeKey} {...{t,space,onClose,session,renderFactorySlot,scopeKey,editors}} spaces={groups?.items}/></div>
       }
       function Launcher({t,renderFactorySlot}) {
         const dialog = useRef(null)
@@ -468,7 +516,7 @@ window.__ModuleLoader__.load({
             </svg>
           </button>
           <dialog ref={dialog} className="pg-dialog" aria-label={t("title")} onClose={() => open(false)}
-            onCancel={e => {const button = dialog.current.querySelector(".pg-head button"); if (button) {e.preventDefault();button.click()}}}>
+            onCancel={e => {const button = dialog.current.querySelector("[data-pg-close]"); if (button) {e.preventDefault();button.click()}}}>
             {opened && <Settings t={t} renderFactorySlot={renderFactorySlot} onClose={() => dialog.current.close()}/>}
           </dialog>
         </>

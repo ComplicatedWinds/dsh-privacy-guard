@@ -120,8 +120,9 @@ export function importDraft(text, layer, parent = blank()) {
     check(!(hard && rule.hard === false))
     check(!((hard || rule.hard || noSendDemo(id)) && rule.send && rule.send !== 'deny'))
     for (const [field, value] of Object.entries(rule)) {
-      // Missing properties stay absent, including in a new workspace.
-      next = change(next, id, field, equal(value, inherited[field]) ? undefined : value)
+      // Round trips must not turn a local restriction into an inherited one.
+      const explicit = Object.hasOwn(layer.rules[id] ?? {}, field) || (field === 'hard' && value)
+      if (explicit || !equal(value, inherited[field])) next = change(next, id, field, value)
     }
   }
   return validate(next, parent)

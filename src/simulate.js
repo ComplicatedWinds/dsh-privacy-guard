@@ -43,17 +43,38 @@ export function sampleOf(item, rule, mock, outbound = false) {
   return {REAL:'[example]',LOCKED:'[example]',MINIMAL:'[summary]',ISOLATED:'[sandbox]'}[rule.view] ?? null
 }
 
+export function sampleView(row, view) {
+  return {view,share:false,value:view === 'MOCK' && row.type === 'boolean' ? false : undefined}
+}
+
+// Invalid input never falls back to a previous selection or the full document.
+export function lineSelection(text, lines) {
+  if (!text.trim()) return []
+  if (text.length > 32768 || /[\r\n\u0085\u2028\u2029]/.test(text)) return null
+  const valid = new Set(lines.map(row => row.line)), selected = new Set()
+  for (const token of text.split(/[,，]/)) {
+    const match = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(token.trim())
+    if (!match) return null
+    const start = Number(match[1]), end = Number(match[2] ?? match[1])
+    if (!valid.has(start) || !valid.has(end) || start > end) return null
+    if (start === end) selected.add(start)
+    else for (const line of valid) if (line >= start && line <= end) selected.add(line)
+  }
+  return [...selected].sort((a,b) => a-b)
+}
+
 // Multi-line text is opt-in. Structured samples already use field-level sharing.
 export function excerpts(item, rule, mock) {
   if (rule.view !== 'MOCK' || item.kind === 'table' || typeof mock !== 'string') return []
-  const lines = mock.split(/\r\n?|\n/)
+  const lines = mock.split(/\r\n|[\r\n\u0085\u2028\u2029]/)
   if (lines.length < 2) return []
   return lines.flatMap((text,i) => text.trim() ? [{line:i+1,text}] : [])
 }
 export function outboundSample(item, rule, mock, selected = []) {
   const lines = excerpts(item,rule,mock)
   if (!lines.length) return {part:null, sample:sampleOf(item,rule,mock,true)}
-  const chosen = lines.filter(row => selected.includes(row.line))
+  const included = new Set(selected)
+  const chosen = lines.filter(row => included.has(row.line))
   return {
     part:chosen.map(row => row.line).join(', '),
     sample:chosen.length ? chosen.map(row => row.text).join('\n') : null,
