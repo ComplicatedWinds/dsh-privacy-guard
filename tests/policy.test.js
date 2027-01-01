@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { editHistory, revise, ruleSource, togglePurpose, loadWorkspace, visibleSelection, actions, builtins, fields, modes, uses, choices, resources, blank, change, importDraft, resolve, template, validate, workspace } from '../src/policy.js'
-import { sampleView, lineSelection, remainingTime, excerpts, outboundSample, execute, decide, expire, grantKey, issue, sampleOf, tableSample } from '../src/simulate.js'
+import { maskText, sampleView, lineSelection, remainingTime, excerpts, outboundSample, execute, decide, expire, grantKey, issue, sampleOf, tableSample } from '../src/simulate.js'
 import { workspaceSnapshot, workspaceRisks, rememberEditor, resumeEditor, decision, expansions, saveDraft } from '../src/review.js'
 import { strings } from '../src/strings.js'
 const resource = id => builtins.find(x => x.id === id)
@@ -277,7 +277,7 @@ test('packaged entry points and metadata agree', async () => {
   const read = filename => readFile(new URL('../'+filename,import.meta.url),'utf8')
   const pkg = JSON.parse(await read('package.json'))
   const host = await import('../index.js')
-  assert.equal(pkg.version,'0.0.4')
+  assert.equal(pkg.version,'0.0.5')
   assert.equal(pkg.author,'bihongcue876')
   assert.equal(host.name,pkg.name)
   assert.equal(typeof host.apply,'function')
@@ -638,4 +638,70 @@ test('template input alone survives a return from simulation with a clean draft'
     assert.equal(resumed.tab,tab === 'grants' ? 'local' : tab)
     assert.equal(resumed.dirty,false)
   }
+})
+
+test('masking the two localized examples replaces both occurrences only', () => {
+  for (const lang of Object.values(strings)) {
+    const result = maskText(lang.maskDemoText,'LAB-PC-17','DEMO-PC')
+    assert.equal(result.status,'maskDone')
+    assert.equal(result.count,2)
+    assert.equal(result.output,lang.maskDemoText.replaceAll('LAB-PC-17','DEMO-PC'))
+    assert.doesNotMatch(result.output,/LAB-PC-17/)
+  }
+})
+
+test('local masking treats search and replacement as literal strings', () => {
+  const masked = maskText('a.* A.* a.*','a.*','$&')
+  assert.deepEqual(masked,{status:'maskDone',count:2,output:'$& A.* $&'})
+  assert.deepEqual(maskText('ABC','X','XX'),{status:'maskNoMatch'})
+  assert.deepEqual(maskText('abc','abc','xabc'),{status:'maskConflict'})
+  assert.deepEqual(maskText('abb','ab','a'),{status:'maskConflict'})
+})
+
+test('masking never echoes input for bad controls or excessive output', () => {
+  for (const [input,find,alias,status] of [
+    ['test','test','\u200b','maskMissing'],['t\u202eest','t','a','maskInvalid'],
+    ['test','t\ne','x','maskInvalid'],['xyz','x','z'.repeat(257),'maskInvalid'],
+    ['x'.repeat(16385),'x','y','maskInvalid'],['x'.repeat(5000),'x','a'.repeat(14),'maskLimit']
+  ]) assert.deepEqual(maskText(input,find,alias),{status})
+})
+
+test('invisible mock values cannot create read or send grants', () => {
+  const r = {...rule,view:'MOCK'}
+  for (const raw of ['\u0085','\u200b','\u2060','\u0000','\u202eABC','A\u0000B','\u200d\ufe0f']) {
+    assert.equal(sampleOf(resource('computer'),r,raw),null)
+    assert.equal(outboundSample(resource('docs'),r,raw).sample,null)
+    for (const query of [q,send]) {
+      assert.equal(decide(r,query,raw),'noSample')
+      assert.equal(issue(r,query,raw,'once'),null)
+    }
+  }
+  assert.equal(sampleOf(resource('docs'),r,'👩‍💻'),'👩‍💻')
+})
+
+test('page and vertical breaks keep a pasted private note out of line one', () => {
+  const r = {...rule,view:'MOCK'}, doc = resource('docs')
+  for (const sep of ['\v','\f','\r','\n','\r\n','\u0085','\u2028','\u2029']) {
+    const raw = ['first','B17','last'].join(sep)
+    assert.equal(outboundSample(doc,r,raw).sample,null)
+    assert.deepEqual(outboundSample(doc,r,raw,[1,3]),{part:'1, 3',sample:'first\nlast'})
+    assert.equal(lineSelection('1'+sep+'-3',excerpts(doc,r,raw)),null)
+  }
+})
+
+test('bad selected lines can be deselected without losing safe content', () => {
+  const doc=resource('docs'), r={...rule,view:'MOCK'}, raw='ok\n\u200b\nB\u202e17'
+  assert.deepEqual(excerpts(doc,r,raw).map(e=>e.line),[1,3])
+  assert.deepEqual(outboundSample(doc,r,raw,[1,3]),{part:'1, 3',sample:null})
+  assert.deepEqual(outboundSample(doc,r,raw,[1]),{part:'1',sample:'ok'})
+})
+
+test('structured replacement rejects escaped controls even in list entries', () => {
+  const table={kind:'table'}, r={view:'MOCK'}
+  for (const [type,value] of [['text','a\u0000b'],['list',['\u2060']],['text','\u200b']]) {
+    const raw = JSON.stringify([{type,name:'f',view:'MOCK',value,share:true}])
+    assert.equal(sampleOf(table,r,raw,true),null)
+  }
+  assert.equal(sampleOf(table,{view:'EMPTY'},'ignored'),'{}')
+  assert.equal(sampleOf({kind:'folder'},{view:'EMPTY'},'ignored'),'[]')
 })

@@ -168,6 +168,21 @@
   }
 
   // src/simulate.js
+  var breaks = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/;
+  var visible = (text) => typeof text === "string" && /[^\p{White_Space}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(text);
+  var unsafeControls = /[\u0000-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+  function maskText(input, target, alias) {
+    if (![input, target, alias].every(visible)) return { status: "maskMissing" };
+    if (input.length > 16384 || target.length > 256 || alias.length > 256 || [target, alias].some((s) => breaks.test(s) || s !== s.trim()) || [input, target, alias].some((s) => unsafeControls.test(s))) return { status: "maskInvalid" };
+    const parts = input.split(target);
+    const count = parts.length - 1;
+    if (!count) return { status: "maskNoMatch" };
+    if (alias.includes(target)) return { status: "maskConflict" };
+    if (input.length + count * (alias.length - target.length) > 65536) return { status: "maskLimit" };
+    const output = parts.join(alias);
+    if (output.includes(target)) return { status: "maskConflict" };
+    return { status: "maskDone", count, output };
+  }
   function assert(ok) {
     if (!ok) throw new Error("invalidSample");
   }
@@ -209,17 +224,24 @@
             assert(false);
         }
       }
-      if (!outbound || row.share === true) out[row.name] = value;
+      if (!outbound || row.share === true) {
+        const values = Array.isArray(value) ? value : [value];
+        for (const v of values) if (typeof v === "string" && v !== "") assert(visible(v) && !unsafeControls.test(v));
+        out[row.name] = value;
+      }
     }
     assert(Object.keys(out).length > 0);
     return JSON.stringify(out);
   }
   function sampleOf(item, rule, mock, outbound = false) {
     if (rule.view === "HIDDEN") return null;
-    if (rule.view === "EMPTY") return ["browser", "folder"].includes(item.kind || item.id) ? "[]" : '""';
+    if (rule.view === "EMPTY") {
+      if (item.kind === "table") return "{}";
+      return ["browser", "folder"].includes(item.kind || item.id) ? "[]" : '""';
+    }
     if (rule.view === "MOCK") {
       try {
-        if (!mock?.trim()) return null;
+        if (!visible(mock) || unsafeControls.test(mock)) return null;
         return item.kind === "table" ? tableSample(mock, outbound) : mock;
       } catch {
         return null;
@@ -232,7 +254,7 @@
   }
   function lineSelection(text, lines) {
     if (!text.trim()) return [];
-    if (text.length > 32768 || /[\r\n\u0085\u2028\u2029]/.test(text)) return null;
+    if (text.length > 32768 || breaks.test(text)) return null;
     const valid = new Set(lines.map((row) => row.line)), selected = /* @__PURE__ */ new Set();
     for (const token of text.split(/[,，]/)) {
       const match = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(token.trim());
@@ -246,9 +268,9 @@
   }
   function excerpts(item, rule, mock) {
     if (rule.view !== "MOCK" || item.kind === "table" || typeof mock !== "string") return [];
-    const lines = mock.split(/\r\n|[\r\n\u0085\u2028\u2029]/);
+    const lines = mock.split(breaks);
     if (lines.length < 2) return [];
-    return lines.flatMap((text, i) => text.trim() ? [{ line: i + 1, text }] : []);
+    return lines.flatMap((text, i) => visible(text) ? [{ line: i + 1, text }] : []);
   }
   function outboundSample(item, rule, mock, selected = []) {
     const lines = excerpts(item, rule, mock);
@@ -257,7 +279,7 @@
     const chosen = lines.filter((row) => included.has(row.line));
     return {
       part: chosen.map((row) => row.line).join(", "),
-      sample: chosen.length ? chosen.map((row) => row.text).join("\n") : null
+      sample: chosen.length && !chosen.some((row) => unsafeControls.test(row.text)) ? chosen.map((row) => row.text).join("\n") : null
     };
   }
   function snapshot(rule, sample) {
@@ -278,7 +300,7 @@
     }
     if (["read", "send"].includes(q.action) && !rule.view) return "needView";
     if (q.action === "send" && q.part === "") return "needLines";
-    if (["read", "send"].includes(q.action) && sample == null) return "noSample";
+    if (["read", "send"].includes(q.action) && (!visible(sample) || unsafeControls.test(sample))) return "noSample";
     const key = grantKey(q);
     if (grants.some((g) => g.key === key && g.until > now && g.snapshot === snapshot(rule, sample))) return "granted";
     if (rule.view === "LOCKED" && ["read", "send"].includes(q.action) && rule[q.action] === "allow") return "ask";
@@ -468,8 +490,8 @@
       "diagnostics": "诊断与反馈",
       "title": "dsh-security-guard信息安全中心",
       "launch": "打开信息安全中心",
-      "notice": "策略草稿 · 未生效",
-      "boundary": "仅演练，不读取真实资源，不拦截工具或网络。",
+      "notice": "系统防护未接入",
+      "boundary": "权限规则仅供演练。保存不会拦截工具或网络，也不会替换系统信息。",
       "global": "通用设置",
       "local": "当前工作区设置",
       "grants": "临时授权",
@@ -527,7 +549,7 @@
       "effective": "最终规则",
       "example": "示例预览",
       "mock": "模拟值，仅本次打开有效",
-      "noSample": "模拟值缺失、类型错误或没有可分享字段",
+      "noSample": "模拟值缺失、含异常控制字符、类型错误或没有可分享字段。请检查内容或选行。",
       "noPurpose": "请在设置中选中本次外发用途并保存。",
       "unknownTarget": "首跳为本地代理，上游未核实",
       "unavailable": "隐藏项不可访问",
@@ -637,8 +659,8 @@
       "customHelp": "你添加的演练对象。填写路径不会访问磁盘。",
       "REALHelp": "用占位符代表原文，不读取本机内容。",
       "LOCKEDHelp": "读取和外发至少需要询问，批准读取不会批准外发。",
-      "MOCKHelp": "使用你填写的示例值，只读。",
-      "EMPTYHelp": "返回空字符串或空列表，只读。",
+      "MOCKHelp": "仅用示例值演练读取，禁止写入。其他工具仍能看到它们原本可访问的信息。",
+      "EMPTYHelp": "只读。文本返回空字符串，目录返回空列表，结构化表返回空对象。",
       "HIDDENHelp": "不显示资源，四项动作均拒绝。",
       "MINIMALHelp": "用占位符代表摘要，只读。",
       "ISOLATEDHelp": "用占位符表示隔离副本，不创建真实沙箱。",
@@ -685,7 +707,7 @@
       "taskEnded": "模拟任务已结束，只有会话授权可以保留。",
       "sessionEnded": "模拟会话已结束，全部临时授权已清除。",
       "exampleReadHelp": "批准读取后可以查看整份虚构文档。要单独演练分享其中几行，请把动作改成「外发」。",
-      "rangeLabel": "按行号选择（如 1, 3-5）",
+      "rangeLabel": "按行号选择，可用逗号或短横线",
       "rangeInvalid": "选区已清空。请在一行内输入行号或升序范围，起止行必须存在且非空。",
       "workspaceCheck": "已检查本浏览器保存的工作区草稿数",
       "workspaceImpact": "通用变更对工作区的影响",
@@ -695,7 +717,27 @@
       "discardAll": "关闭会丢弃此面板中所有会话未保存的规则、模拟值和模板输入。确定关闭？",
       "overrideLost": "通用资源将被移除，此工作区的覆盖规则将失效",
       "importTarget": "导入目标",
-      "replaceTemplate": "生成模板将覆盖输入框中的内容，确定继续？"
+      "replaceTemplate": "生成模板将覆盖输入框中的内容，确定继续？",
+      "coverage": "实际保护范围",
+      "coverageOff": "文件拦截、系统伪装、模型外发拦截均未接入。可手动替换一段文本中的指定内容。",
+      "maskTitle": "本地文本脱敏",
+      "maskHelp": "按原样替换下方文本中所有不重叠的匹配项，区分大小写。插件不会自动识别隐私、发送内容或写入草稿。关闭此工具或切换页面、会话时清空。请先用虚构示例，勿粘贴密钥。",
+      "maskInput": "待处理文本（最多 16,384 个字符）",
+      "maskTarget": "查找原文",
+      "maskAlias": "替换为",
+      "maskExample": "填入虚构示例",
+      "maskDemoText": "测试设备 LAB-PC-17 已连接。\n日志来源为 LAB-PC-17。",
+      "maskReplace": "示例会覆盖当前输入，继续吗？",
+      "maskClose": "清空并关闭",
+      "maskClear": "清空内容",
+      "maskRun": "生成脱敏文本",
+      "maskMissing": "请填写文本、查找原文和替换值，不能只输入空白或不可见字符。",
+      "maskInvalid": "请检查长度和控制字符。查找与替换值各限一行、256 个字符，首尾不能有空白。",
+      "maskConflict": "替换后仍包含查找原文，未展示结果。请换一个替换值。",
+      "maskNoMatch": "没有找到完全匹配的内容，未展示原文。请核对大小写。",
+      "maskLimit": "替换结果过长，请分段处理。",
+      "maskDone": "已替换次数",
+      "maskReview": "仅替换了指定文字，其他内容保持原样。使用前请核对结果。"
     },
     "en": {
       "all": "All categories",
@@ -758,8 +800,8 @@
       "diagnostics": "Diagnostics and feedback",
       "title": "dsh-security-guard",
       "launch": "Open security settings",
-      "notice": "Draft · Not enforced",
-      "boundary": "Simulation only. No resource access, tool interception or network blocking.",
+      "notice": "System protection not connected",
+      "boundary": "Rules are simulations. Saving does not block tools or traffic or change system identifiers.",
       "global": "General",
       "local": "Workspace",
       "grants": "Temporary grants",
@@ -817,7 +859,7 @@
       "effective": "Final rule",
       "example": "Sample preview",
       "mock": "Mock value, kept while open",
-      "noSample": "Missing or invalid mock data, or no shareable fields",
+      "noSample": "Missing sample, unsafe controls, wrong type or no shareable fields. Check the content or selected lines.",
       "noPurpose": "Select this transfer purpose in settings and save.",
       "unknownTarget": "Local proxy, upstream unverified",
       "unavailable": "Hidden resource unavailable",
@@ -927,8 +969,8 @@
       "customHelp": "An item you added for simulation. Paths do not access the disk.",
       "REALHelp": "Use a placeholder for original content. No local data is read.",
       "LOCKEDHelp": "Reading and sharing each require approval, even when allowed.",
-      "MOCKHelp": "Use the sample you enter. Read only.",
-      "EMPTYHelp": "Return an empty string or list. Read only.",
+      "MOCKHelp": "Simulates reads using sample values and disallows writes. Other tools retain their original access.",
+      "EMPTYHelp": "Read only. Returns an empty string for text, an empty list for folders and an empty object for tables.",
       "HIDDENHelp": "Hide the resource and deny all four actions.",
       "MINIMALHelp": "Use a summary placeholder. Read only.",
       "ISOLATEDHelp": "Represent a separate copy without creating a sandbox.",
@@ -975,7 +1017,7 @@
       "taskEnded": "The simulated task ended. Only session grants can remain.",
       "sessionEnded": "The simulated session ended. All temporary grants were cleared.",
       "exampleReadHelp": "Approve the read to preview the entire fictional document. Switch the action to “Send” to select individual lines.",
-      "rangeLabel": "Select lines (e.g. 1, 3-5)",
+      "rangeLabel": "Select lines using commas or hyphens",
       "rangeInvalid": "Selection cleared. Enter numbers or ascending ranges on one line. Both endpoints must exist and be nonblank.",
       "workspaceCheck": "Workspace drafts checked in this browser",
       "workspaceImpact": "Workspace effects of general changes",
@@ -985,12 +1027,32 @@
       "discardAll": "Close and discard unsaved rules, samples and template input for all sessions in this panel?",
       "overrideLost": "Removing the general resource will invalidate this workspace override",
       "importTarget": "Import destination",
-      "replaceTemplate": "Replace the current input with the generated template?"
+      "replaceTemplate": "Replace the current input with the generated template?",
+      "coverage": "Protection coverage",
+      "coverageOff": "File blocking, system masking and model transfer blocking are unavailable. You can replace a literal in pasted text.",
+      "maskTitle": "Mask text locally",
+      "maskHelp": "Replaces non-overlapping literal matches, case-sensitively. No automatic detection, transfer or draft storage. Closing the tool or switching tabs or sessions clears its fields. Try the fictional sample first. Never paste secrets.",
+      "maskInput": "Input text (up to 16,384 characters)",
+      "maskTarget": "Find literal text",
+      "maskAlias": "Replace with",
+      "maskExample": "Load fictional example",
+      "maskDemoText": "Test device LAB-PC-17 connected.\nLog source is LAB-PC-17.",
+      "maskReplace": "Replace current input with the sample?",
+      "maskClose": "Clear and close",
+      "maskClear": "Clear fields",
+      "maskRun": "Generate masked text",
+      "maskMissing": "Provide input, a search term and a replacement. Blank or invisible values are invalid.",
+      "maskInvalid": "Check lengths and control characters. Search and replacement must be single lines of up to 256 characters with no surrounding whitespace.",
+      "maskConflict": "The result would still contain the search term. Choose a different replacement.",
+      "maskNoMatch": "No exact match. Check capitalization. Input is not repeated here.",
+      "maskLimit": "Result too long. Process smaller sections.",
+      "maskDone": "Replacements",
+      "maskReview": "Only the specified text was replaced. Check the result before using it."
     }
   };
 
   // src/style.css
-  var style_default = ".pg-dialog,.pg-root {color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-module-platform,Canvas);text-align:start;font:normal 13px/1.55 system-ui,sans-serif;white-space:normal}\n.pg-dialog{width:min(1160px,95vw);max-height:90dvh;margin:auto;padding:0;border:1px solid var(--dsw-alias-border-l3);border-radius:18px;overflow:auto}\n.pg-dialog::backdrop{background:color-mix(in srgb,CanvasText 24%,transparent)}\n.pg-root{--edge:var(--dsw-alias-border-l3);--brand:var(--dsw-alias-brand-primary);--soft:var(--dsw-alias-interactive-bg-hover);container-type:inline-size;min-width:0;padding:16px;border-radius:14px}\n.pg-root *{box-sizing:border-box}.pg-root strong{font-weight:650}.pg-root p,.pg-root small,.pg-root th{color:var(--dsw-alias-label-secondary);font-size:12px}.pg-root p{margin:6px 0 12px}\n.pg-root .pg-line,.pg-root label{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.pg-root .pg-line{margin:9px 0}.pg-root .pg-head{margin-top:0;gap:12px}.pg-head strong{font-size:18px}.pg-head b,.pg-root td[data-state=allow]{color:var(--brand)}.pg-head button{margin-inline-start:auto;font-size:18px}.pg-grow{flex:1}\n.pg-root input:not([type=checkbox]),.pg-root select,.pg-root textarea,.pg-root .pg-btn{font:inherit;color:inherit;min-height:32px;background:transparent;border:1px solid var(--edge);border-radius:8px;padding:4px 9px;max-width:100%}\n.pg-root input[type=checkbox]{accent-color:var(--brand);width:15px;height:15px;margin:0}.pg-root select option{background:var(--dsw-alias-bg-module-platform,Canvas)}.pg-root .pg-btn,.pg-root select,.pg-root tr{cursor:pointer}.pg-root :disabled{opacity:.52;cursor:default}\n.pg-root .pg-btn:hover:not(:disabled),.pg-root tbody tr:hover,.pg-root tr[data-selected=true]{background:var(--soft)}.pg-root button.pg-active:not(:disabled){background:var(--brand);border-color:var(--brand);color:var(--dsw-alias-label-primary-foreground)}.pg-root :focus-visible{outline:2px solid var(--brand);outline-offset:1px}\n.pg-root .pg-review{border-inline-start:3px solid var(--brand);padding-inline-start:12px;margin-block:12px;min-width:0}\n.pg-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(335px,34%);gap:14px}.pg-scroll,.pg-root aside,.pg-root .pg-box{border:1px solid var(--edge);border-radius:12px;min-width:0}.pg-root aside,.pg-root .pg-box{padding:12px;overflow-wrap:anywhere}.pg-scroll{overflow:auto;max-height:54vh}\n.pg-root table{border-collapse:separate;border-spacing:0;width:100%;font:inherit}.pg-root td,.pg-root th{border-bottom:1px solid var(--edge);text-align:start;padding:8px 7px;white-space:nowrap}.pg-root th{position:sticky;top:0;background:var(--dsw-alias-bg-module-platform,Canvas);z-index:1}.pg-root td label{display:inline-flex;vertical-align:middle}.pg-root button.pg-name{border:0;min-height:26px;text-align:start;max-width:200px;white-space:normal;overflow-wrap:anywhere}.pg-root tr[data-selected=true] .pg-name{font-weight:650;color:var(--brand)}\n.pg-root .pg-guide{padding:0 12px}.pg-guide summary{font-weight:600;color:var(--brand)}.pg-guide dl{margin:6px 0 12px}.pg-guide dl>div{display:grid;grid-template-columns:minmax(78px,22%) 1fr;gap:8px;padding:4px 0}.pg-guide dd{margin:0;color:var(--dsw-alias-label-secondary)}\n.pg-root td[data-state=unset],.pg-root .pg-columns{color:var(--dsw-alias-label-secondary);font-size:12px}.pg-root .pg-columns span:last-child{text-align:end}\n.pg-root .pg-setting{border-top:1px solid var(--edge);padding:7px 0}.pg-setting small{display:block;margin-top:3px}.pg-root .pg-rule{display:grid;align-items:center;grid-template-columns:1fr minmax(105px,2.3fr) 1fr;gap:5px}.pg-root .pg-rule select{min-width:0;width:100%}.pg-rule b{text-align:end;font-size:12px}.pg-root fieldset{margin:10px 0;border:1px solid var(--edge);border-radius:9px;display:flex;flex-wrap:wrap;gap:9px;min-width:0}.pg-root legend{padding:0 4px}.pg-root textarea{display:block;width:100%;resize:vertical}.pg-root pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:var(--soft);border-radius:8px;padding:9px;margin:7px 0}\n@container (max-width:890px){.pg-layout{grid-template-columns:minmax(0,1fr)}.pg-scroll{max-height:29vh}.pg-root .pg-head strong{font-size:16px}}\n.pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}\n.pg-root .pg-example{margin-block:10px;border-inline-start:3px solid var(--brand)}\n.pg-root .pg-excerpts>div{flex:1 0 100%;min-width:0;max-height:22vh;overflow:auto}\n.pg-root .pg-excerpts .pg-range{flex:1 1 100%;min-width:0;flex-wrap:wrap;cursor:text}\n.pg-root .pg-range textarea{flex:1 1 160px;min-width:0}\n.pg-root .pg-excerpts label{align-items:baseline;flex-wrap:nowrap;padding:4px;cursor:pointer}\n.pg-root .pg-excerpts label:hover{background:var(--soft)}.pg-root .pg-excerpts input{flex-shrink:0}\n.pg-root .pg-excerpts span{white-space:pre-wrap;overflow-wrap:anywhere}.pg-grants select{max-width:100%}\n";
+  var style_default = ".pg-dialog,.pg-root {color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-module-platform,Canvas);text-align:start;font:normal 13px/1.55 system-ui,sans-serif;white-space:normal}\n.pg-dialog{width:min(1160px,95vw);max-height:90dvh;margin:auto;padding:0;border:1px solid var(--dsw-alias-border-l3);border-radius:18px;overflow:auto}\n.pg-dialog::backdrop{background:color-mix(in srgb,CanvasText 24%,transparent)}\n.pg-root{--edge:var(--dsw-alias-border-l3);--brand:var(--dsw-alias-brand-primary);--soft:var(--dsw-alias-interactive-bg-hover);container-type:inline-size;min-width:0;padding:16px;border-radius:14px}\n.pg-root *{box-sizing:border-box}.pg-root strong{font-weight:650}.pg-root p,.pg-root small,.pg-root th{color:var(--dsw-alias-label-secondary);font-size:12px}.pg-root p{margin:6px 0 12px}\n.pg-root .pg-line,.pg-root label{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.pg-root .pg-line{margin:9px 0}.pg-root .pg-head{margin-top:0;gap:12px}.pg-head strong{font-size:18px}.pg-head b,.pg-root td[data-state=allow]{color:var(--brand)}.pg-head button{margin-inline-start:auto;font-size:18px}.pg-grow{flex:1}\n.pg-root input:not([type=checkbox]),.pg-root select,.pg-root textarea,.pg-root .pg-btn{font:inherit;color:inherit;min-height:32px;background:transparent;border:1px solid var(--edge);border-radius:8px;padding:4px 9px;max-width:100%}\n.pg-root input[type=checkbox]{accent-color:var(--brand);width:15px;height:15px;margin:0}.pg-root select option{background:var(--dsw-alias-bg-module-platform,Canvas)}.pg-root .pg-btn,.pg-root select,.pg-root tr{cursor:pointer}.pg-root :disabled{opacity:.52;cursor:default}\n.pg-root .pg-btn:hover:not(:disabled),.pg-root tbody tr:hover,.pg-root tr[data-selected=true]{background:var(--soft)}.pg-root button.pg-active:not(:disabled){background:var(--brand);border-color:var(--brand);color:var(--dsw-alias-label-primary-foreground)}.pg-root :focus-visible{outline:2px solid var(--brand);outline-offset:1px}\n.pg-root .pg-review{border-inline-start:3px solid var(--brand);padding-inline-start:12px;margin-block:12px;min-width:0}\n.pg-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(335px,34%);gap:14px}.pg-scroll,.pg-root aside,.pg-root .pg-box{border:1px solid var(--edge);border-radius:12px;min-width:0}.pg-root aside,.pg-root .pg-box{padding:12px;overflow-wrap:anywhere}.pg-scroll{overflow:auto;max-height:54vh}\n.pg-root table{border-collapse:separate;border-spacing:0;width:100%;font:inherit}.pg-root td,.pg-root th{border-bottom:1px solid var(--edge);text-align:start;padding:8px 7px;white-space:nowrap}.pg-root th{position:sticky;top:0;background:var(--dsw-alias-bg-module-platform,Canvas);z-index:1}.pg-root td label{display:inline-flex;vertical-align:middle}.pg-root button.pg-name{border:0;min-height:26px;text-align:start;max-width:200px;white-space:normal;overflow-wrap:anywhere}.pg-root tr[data-selected=true] .pg-name{font-weight:650;color:var(--brand)}\n.pg-root .pg-guide{padding:0 12px}.pg-guide summary{font-weight:600;color:var(--brand)}.pg-guide dl{margin:6px 0 12px}.pg-guide dl>div{display:grid;grid-template-columns:minmax(78px,22%) 1fr;gap:8px;padding:4px 0}.pg-guide dd{margin:0;color:var(--dsw-alias-label-secondary)}\n.pg-root td[data-state=unset],.pg-root .pg-columns{color:var(--dsw-alias-label-secondary);font-size:12px}.pg-root .pg-columns span:last-child{text-align:end}\n.pg-root .pg-setting{border-top:1px solid var(--edge);padding:7px 0}.pg-setting small{display:block;margin-top:3px}.pg-root .pg-rule{display:grid;align-items:center;grid-template-columns:1fr minmax(105px,2.3fr) 1fr;gap:5px}.pg-root .pg-rule select{min-width:0;width:100%}.pg-rule b{text-align:end;font-size:12px}.pg-root fieldset{margin:10px 0;border:1px solid var(--edge);border-radius:9px;display:flex;flex-wrap:wrap;gap:9px;min-width:0}.pg-root legend{padding:0 4px}.pg-root textarea{display:block;width:100%;resize:vertical}.pg-root pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:var(--soft);border-radius:8px;padding:9px;margin:7px 0}\n@container (max-width:890px){.pg-layout{grid-template-columns:minmax(0,1fr)}.pg-scroll{max-height:29vh}.pg-root .pg-head strong{font-size:16px}}\n.pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}\n.pg-root .pg-example{margin-block:10px;border-inline-start:3px solid var(--brand)}\n.pg-root .pg-excerpts>div{flex:1 0 100%;min-width:0;max-height:22vh;overflow:auto}\n.pg-root .pg-excerpts .pg-range{flex:1 1 100%;min-width:0;flex-wrap:wrap;cursor:text}\n.pg-root .pg-range textarea{flex:1 1 160px;min-width:0}\n.pg-root .pg-excerpts label{align-items:baseline;flex-wrap:nowrap;padding:4px;cursor:pointer}\n.pg-root .pg-excerpts label:hover{background:var(--soft)}.pg-root .pg-excerpts input{flex-shrink:0}\n.pg-root .pg-excerpts span{white-space:pre-wrap;overflow-wrap:anywhere}.pg-grants select{max-width:100%}\n.pg-root .pg-mask-fields label{flex:1 1 220px;min-width:0}\n";
 
   // src/client.jsx
   var id = "dsh-privacy-guard";
@@ -1066,11 +1128,47 @@
               set: (v) => patch(k, v)
             }
           ), /* @__PURE__ */ React.createElement("b", null, format(result[k], t))), /* @__PURE__ */ React.createElement("small", null, t(k === "send" && fixed ? "noSendDemo" : k + "Help")), (k === "read" || k === "send") && !disabled && result[k] && result[k] !== "deny" && !result.view && /* @__PURE__ */ React.createElement("small", null, t("needView")), k === "send" && !disabled && result.send && result.send !== "deny" && !purposes.length && /* @__PURE__ */ React.createElement("small", null, t("needsPurpose")), k === "view" && result.view && /* @__PURE__ */ React.createElement("small", null, t(result.view), " · ", t(result.view + "Help")));
-        }), !fixed && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", disabled: !!parent.hard, checked: !!result.hard, onChange: (e) => patch("hard", e.target.checked || void 0) }), t("hard")), /* @__PURE__ */ React.createElement("small", null, t(parent.hard ? "blocked" : "hardHelp")), /* @__PURE__ */ React.createElement("fieldset", { disabled: !!result.hard }, /* @__PURE__ */ React.createElement("legend", null, t("purposes"), " · ", format(result.purposes, t)), /* @__PURE__ */ React.createElement("small", null, t(local && rule.purposes?.length === 0 ? "excludePurposes" : "purposesHelp")), uses.map((u) => /* @__PURE__ */ React.createElement("label", { key: u, title: t(u + "Help") }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: purposes.includes(u), onChange: (e) => patch("purposes", togglePurpose(purposes, parent.purposes, u, e.target.checked)) }), t(u))), rule.purposes && /* @__PURE__ */ React.createElement(Button, { onClick: () => patch("purposes", void 0) }, t(local ? "inherit" : "unsetPurpose")))), result.view === "MOCK" && /* @__PURE__ */ React.createElement("div", { className: "pg-stack" }, t("mock"), item.kind === "table" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t("tableHelp")), /* @__PURE__ */ React.createElement(SampleFields, { ...{ t, mock, setMock } }), sampleOf(item, result, mock) === null && /* @__PURE__ */ React.createElement("p", { role: "alert" }, t("mockError")), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, t("raw")), /* @__PURE__ */ React.createElement("textarea", { "aria-label": t("raw"), rows: 10, maxLength: 8192, value: mock, onChange: (e) => setMock(e.target.value) }))) : /* @__PURE__ */ React.createElement("textarea", { "aria-label": t("mock"), rows: 2, maxLength: 8192, value: mock, onChange: (e) => setMock(e.target.value) })), /* @__PURE__ */ React.createElement("small", null, t("previewHint")), /* @__PURE__ */ React.createElement("pre", null, result.read === "allow" ? !result.view ? t("needView") : sampleOf(item, result, mock) ?? t("noSample") : format(result.read, t)), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: restore }, t(local ? "restore" : "revert")), test && /* @__PURE__ */ React.createElement(Button, { onClick: test }, t("test")), remove && /* @__PURE__ */ React.createElement(Button, { onClick: remove }, t("remove"))));
+        }), !fixed && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", disabled: !!parent.hard, checked: !!result.hard, onChange: (e) => patch("hard", e.target.checked || void 0) }), t("hard")), /* @__PURE__ */ React.createElement("small", null, t(parent.hard ? "blocked" : "hardHelp")), /* @__PURE__ */ React.createElement("fieldset", { disabled: !!result.hard }, /* @__PURE__ */ React.createElement("legend", null, t("purposes"), " · ", format(result.purposes, t)), /* @__PURE__ */ React.createElement("small", null, t(local && rule.purposes?.length === 0 ? "excludePurposes" : "purposesHelp")), uses.map((u) => /* @__PURE__ */ React.createElement("label", { key: u, title: t(u + "Help") }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: purposes.includes(u), onChange: (e) => patch("purposes", togglePurpose(purposes, parent.purposes, u, e.target.checked)) }), t(u))), rule.purposes && /* @__PURE__ */ React.createElement(Button, { onClick: () => patch("purposes", void 0) }, t(local ? "inherit" : "unsetPurpose")))), result.view === "MOCK" && /* @__PURE__ */ React.createElement("div", { className: "pg-stack" }, t("mock"), item.kind === "table" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t("tableHelp")), /* @__PURE__ */ React.createElement(SampleFields, { ...{ t, mock, setMock } }), sampleOf(item, result, mock) === null && /* @__PURE__ */ React.createElement("p", { role: "alert" }, t("mockError")), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, t("raw")), /* @__PURE__ */ React.createElement("textarea", { "aria-label": t("raw"), rows: 10, maxLength: 8192, value: mock, onChange: (e) => setMock(e.target.value) }))) : /* @__PURE__ */ React.createElement("textarea", { "aria-label": t("mock"), rows: 2, maxLength: 8192, value: mock, onChange: (e) => setMock(e.target.value) })), /* @__PURE__ */ React.createElement("small", null, t("previewHint"), " · ", format(result.view, t)), /* @__PURE__ */ React.createElement("pre", null, result.read === "allow" ? !result.view ? t("needView") : sampleOf(item, result, mock) ?? t("noSample") : format(result.read, t)), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: restore }, t(local ? "restore" : "revert")), test && /* @__PURE__ */ React.createElement(Button, { onClick: test }, t("test")), remove && /* @__PURE__ */ React.createElement(Button, { onClick: remove }, t("remove"))));
       }
       function SettingGuide({ t }) {
         const describe = (keys2) => /* @__PURE__ */ React.createElement("dl", null, keys2.map((k) => /* @__PURE__ */ React.createElement("div", { key: k }, /* @__PURE__ */ React.createElement("dt", null, t(k)), /* @__PURE__ */ React.createElement("dd", null, t(k + "Help")))));
         return /* @__PURE__ */ React.createElement("details", { className: "pg-guide pg-box" }, /* @__PURE__ */ React.createElement("summary", null, t("helpTitle")), describe(["unset", ...choices]), /* @__PURE__ */ React.createElement("strong", null, t("viewOptions")), describe(modes), /* @__PURE__ */ React.createElement("strong", null, t("purposeHint")), describe(uses));
+      }
+      function MaskPanel({ t, close }) {
+        const [input, setInput] = useState("");
+        const [target, setTarget] = useState("");
+        const [alias, setAlias] = useState("");
+        const [result, showResult] = useState(null);
+        function field(label, value, set, rows) {
+          return /* @__PURE__ */ React.createElement("label", null, t(label), /* @__PURE__ */ React.createElement(
+            "textarea",
+            {
+              rows,
+              value,
+              autoComplete: "off",
+              spellCheck: false,
+              autoCorrect: "off",
+              autoCapitalize: "off",
+              onChange: (e) => {
+                set(e.target.value);
+                showResult(null);
+              }
+            }
+          ));
+        }
+        function loadExample() {
+          if ((input || target || alias) && !window.confirm(t("maskReplace"))) return;
+          setInput(t("maskDemoText"));
+          setTarget("LAB-PC-17");
+          setAlias("DEMO-PC");
+          showResult(null);
+        }
+        return /* @__PURE__ */ React.createElement("section", { className: "pg-box pg-example", "aria-label": t("maskTitle") }, /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement("strong", null, t("maskTitle")), /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement(Button, { onClick: close }, t("maskClose"))), /* @__PURE__ */ React.createElement("p", null, t("maskHelp")), /* @__PURE__ */ React.createElement(Button, { onClick: loadExample }, t("maskExample")), field("maskInput", input, setInput, 4), /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-mask-fields" }, field("maskTarget", target, setTarget, 1), field("maskAlias", alias, setAlias, 1)), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { active: true, onClick: () => showResult(maskText(input, target, alias)) }, t("maskRun")), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+          setInput("");
+          setTarget("");
+          setAlias("");
+          showResult(null);
+        } }, t("maskClear"))), /* @__PURE__ */ React.createElement("div", { role: "status" }, result && t(result.status), result?.count && " · " + result.count), result?.output && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("pre", { tabIndex: 0 }, result.output), /* @__PURE__ */ React.createElement("small", null, t("maskReview"))));
       }
       function Example({ t, close }) {
         const doc = { id: "docs" };
@@ -1119,7 +1217,7 @@
         const permitted = ["allow", "granted"].includes(decision2);
         const selectedLines = new Set(selected);
         const invalidRange = range.trim() && !selected.length;
-        const showLines = lines.length > 0 && (eligible || permitted || decision2 === "needLines");
+        const showLines = lines.length > 0 && (eligible || permitted || decision2 === "needLines" || decision2 === "noSample");
         function run() {
           const next = execute(result, query, sample, grants);
           update(next.grants);
@@ -1147,7 +1245,7 @@
           {
             rows: 1,
             value: range,
-            placeholder: "1, 3-5",
+            placeholder: demo ? "1, 3" : lines.slice(0, 2).map((row) => row.line).join(", "),
             "aria-invalid": !!invalidRange,
             onChange: (e) => {
               const text = e.target.value;
@@ -1319,7 +1417,7 @@
           bump((n) => n + 1);
           notify(action2 === "undo" ? "undone" : "redone");
           check2([]);
-          if (panel !== "diff" && panel !== "example") open("");
+          if (panel !== "diff" && panel !== "example" && panel !== "mask") open("");
         }
         function clearFilters() {
           filter("all");
@@ -1372,7 +1470,7 @@
           }
         }
         const toggle = (k) => open(panel === k ? "" : k);
-        return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.4"), /* @__PURE__ */ React.createElement("b", null, t("notice")), onClose && /* @__PURE__ */ React.createElement(Button, { "data-pg-close": "", onClick: close, "aria-label": t("close") }, "×")), /* @__PURE__ */ React.createElement("p", null, t("boundary"), " ", space ? space.title || t("local") : t("noWorkspace")), /* @__PURE__ */ React.createElement("nav", { className: "pg-line" }, ["global", "local", "grants"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: tab === k, "aria-pressed": tab === k, disabled: !space && k !== "global", onClick: () => tab !== k && reset(k) }, t(k))), tab !== "grants" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement("small", { role: "status" }, dirty && t("dirty")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.past.length, onClick: () => step("undo") }, t("undo")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.future.length, onClick: () => step("redo") }, t("redo")), /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict, active: dirty, onClick: preview }, t(panel === "diff" ? "diff" : "save")))), otherEdits > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("pendingEditors"), " · ", otherEdits), saved.stale?.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("stale"), " · ", saved.stale.length), message && /* @__PURE__ */ React.createElement("div", { role: "status", className: "pg-box" }, t(message), " ", message === "conflict" && /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload"))), tab === "grants" ? !conflict && /* @__PURE__ */ React.createElement(Grants, { ...{ t, items, item, select, result, mock }, space: space.workspaceId, configure: () => reset("local") }) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t(local ? "localHint" : "generalHint")), /* @__PURE__ */ React.createElement(SettingGuide, { t }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { active: panel === "example", "aria-expanded": panel === "example", onClick: () => toggle("example") }, t("tryDocs")), ["new", "batch", "diff", "transfer"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: k === panel, onClick: () => toggle(k) }, t(k))), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+        return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.5"), /* @__PURE__ */ React.createElement("b", null, t("notice")), onClose && /* @__PURE__ */ React.createElement(Button, { "data-pg-close": "", onClick: close, "aria-label": t("close") }, "×")), /* @__PURE__ */ React.createElement("p", null, t("boundary"), " ", space ? space.title || t("local") : t("noWorkspace")), /* @__PURE__ */ React.createElement("nav", { className: "pg-line" }, ["global", "local", "grants"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: tab === k, "aria-pressed": tab === k, disabled: !space && k !== "global", onClick: () => tab !== k && reset(k) }, t(k))), tab !== "grants" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement("small", { role: "status" }, dirty && t("dirty")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.past.length, onClick: () => step("undo") }, t("undo")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.future.length, onClick: () => step("redo") }, t("redo")), /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict, active: dirty, onClick: preview }, t(panel === "diff" ? "diff" : "save")))), otherEdits > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("pendingEditors"), " · ", otherEdits), saved.stale?.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("stale"), " · ", saved.stale.length), message && /* @__PURE__ */ React.createElement("div", { role: "status", className: "pg-box" }, t(message), " ", message === "conflict" && /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload"))), tab === "grants" ? !conflict && /* @__PURE__ */ React.createElement(Grants, { ...{ t, items, item, select, result, mock }, space: space.workspaceId, configure: () => reset("local") }) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t(local ? "localHint" : "generalHint")), /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box" }, /* @__PURE__ */ React.createElement("strong", null, t("coverage")), /* @__PURE__ */ React.createElement("span", null, t("coverageOff")), /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement(Button, { active: panel === "mask", "aria-expanded": panel === "mask", onClick: () => toggle("mask") }, t(panel === "mask" ? "maskClose" : "maskTitle"))), panel === "mask" && /* @__PURE__ */ React.createElement(MaskPanel, { t, close: () => open("") }), /* @__PURE__ */ React.createElement(SettingGuide, { t }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { active: panel === "example", "aria-expanded": panel === "example", onClick: () => toggle("example") }, t("tryDocs")), ["new", "batch", "diff", "transfer"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: k === panel, onClick: () => toggle(k) }, t(k))), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
           modify({ ...draft, rules: {} });
           open("diff");
         } }, t(local ? "resetLocal" : "reset"))), panel === "example" && /* @__PURE__ */ React.createElement(Example, { t, close: () => open("") }), panel === "new" && /* @__PURE__ */ React.createElement("form", { className: "pg-box pg-line", onSubmit: add }, /* @__PURE__ */ React.createElement("input", { name: "title", "aria-label": t("name"), placeholder: t("name"), maxLength: 48, required: true }), /* @__PURE__ */ React.createElement("select", { name: "kind", "aria-label": t("kind") }, ["document", "folder", "table"].map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, t(k)))), /* @__PURE__ */ React.createElement("input", { name: "path", "aria-label": t("path"), placeholder: t("path"), maxLength: 180 }), /* @__PURE__ */ React.createElement("button", { className: "pg-btn", type: "submit" }, t("new")), /* @__PURE__ */ React.createElement("small", null, t("localOnly"))), panel === "batch" && /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box" }, t("selected"), " ", selected.length, /* @__PURE__ */ React.createElement(Pick, { t, label: t("action"), options: actions, value: action, set: (v) => {

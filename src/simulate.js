@@ -1,5 +1,26 @@
 import { actions, noSendDemo, uses } from './policy.js'
 
+// Unicode line breaks from copied documents must not join two independent selections.
+const breaks = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/
+const visible = text => typeof text === 'string' && /[^\p{White_Space}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(text)
+const unsafeControls = /[\u0000-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+
+// A separate manual operation. Never place its input in policy state, history or grants.
+export function maskText(input, target, alias) {
+  if (![input,target,alias].every(visible)) return {status:'maskMissing'}
+  if (input.length > 16384 || target.length > 256 || alias.length > 256 ||
+      [target,alias].some(s => breaks.test(s) || s !== s.trim()) ||
+      [input,target,alias].some(s => unsafeControls.test(s))) return {status:'maskInvalid'}
+  const parts = input.split(target)
+  const count = parts.length - 1
+  if (!count) return {status:'maskNoMatch'}
+  if (alias.includes(target)) return {status:'maskConflict'}
+  if (input.length + count * (alias.length - target.length) > 65536) return {status:'maskLimit'}
+  const output = parts.join(alias)
+  if (output.includes(target)) return {status:'maskConflict'}
+  return {status:'maskDone',count,output}
+}
+
 function assert(ok) { if (!ok) throw new Error('invalidSample') }
 export function tableSample(text, outbound) {
   assert(typeof text === 'string' && text.length <= 32768)
@@ -26,17 +47,25 @@ export function tableSample(text, outbound) {
         default: assert(false)
       }
     }
-    if (!outbound || row.share === true) out[row.name] = value
+    if (!outbound || row.share === true) {
+      // Validate decoded JSON strings too, including escaped controls.
+      const values = Array.isArray(value) ? value : [value]
+      for (const v of values) if (typeof v === 'string' && v !== '') assert(visible(v) && !unsafeControls.test(v))
+      out[row.name] = value
+    }
   }
   assert(Object.keys(out).length > 0)
   return JSON.stringify(out)
 }
 export function sampleOf(item, rule, mock, outbound = false) {
   if (rule.view === 'HIDDEN') return null
-  if (rule.view === 'EMPTY') return ['browser','folder'].includes(item.kind || item.id) ? '[]' : '""'
+  if (rule.view === 'EMPTY') {
+    if (item.kind === 'table') return '{}'
+    return ['browser','folder'].includes(item.kind || item.id) ? '[]' : '""'
+  }
   if (rule.view === 'MOCK') {
     try {
-      if (!mock?.trim()) return null
+      if (!visible(mock) || unsafeControls.test(mock)) return null
       return item.kind === 'table' ? tableSample(mock, outbound) : mock
     } catch { return null }
   }
@@ -50,7 +79,7 @@ export function sampleView(row, view) {
 // Invalid input never falls back to a previous selection or the full document.
 export function lineSelection(text, lines) {
   if (!text.trim()) return []
-  if (text.length > 32768 || /[\r\n\u0085\u2028\u2029]/.test(text)) return null
+  if (text.length > 32768 || breaks.test(text)) return null
   const valid = new Set(lines.map(row => row.line)), selected = new Set()
   for (const token of text.split(/[,，]/)) {
     const match = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(token.trim())
@@ -66,9 +95,9 @@ export function lineSelection(text, lines) {
 // Multi-line text is opt-in. Structured samples already use field-level sharing.
 export function excerpts(item, rule, mock) {
   if (rule.view !== 'MOCK' || item.kind === 'table' || typeof mock !== 'string') return []
-  const lines = mock.split(/\r\n|[\r\n\u0085\u2028\u2029]/)
+  const lines = mock.split(breaks)
   if (lines.length < 2) return []
-  return lines.flatMap((text,i) => text.trim() ? [{line:i+1,text}] : [])
+  return lines.flatMap((text,i) => visible(text) ? [{line:i+1,text}] : [])
 }
 export function outboundSample(item, rule, mock, selected = []) {
   const lines = excerpts(item,rule,mock)
@@ -77,7 +106,7 @@ export function outboundSample(item, rule, mock, selected = []) {
   const chosen = lines.filter(row => included.has(row.line))
   return {
     part:chosen.map(row => row.line).join(', '),
-    sample:chosen.length ? chosen.map(row => row.text).join('\n') : null,
+    sample:chosen.length && !chosen.some(row => unsafeControls.test(row.text)) ? chosen.map(row => row.text).join('\n') : null,
   }
 }
 
@@ -101,7 +130,7 @@ export function decide(rule, q, sample, grants = [], now = Date.now()) {
   }
   if (['read','send'].includes(q.action) && !rule.view) return 'needView'
   if (q.action === 'send' && q.part === '') return 'needLines'
-  if (['read','send'].includes(q.action) && sample == null) return 'noSample'
+  if (['read','send'].includes(q.action) && (!visible(sample) || unsafeControls.test(sample))) return 'noSample'
   const key = grantKey(q)
   if (grants.some(g => g.key === key && g.until > now && g.snapshot === snapshot(rule,sample))) return 'granted'
   if (rule.view === 'LOCKED' && ['read','send'].includes(q.action) && rule[q.action] === 'allow') return 'ask'

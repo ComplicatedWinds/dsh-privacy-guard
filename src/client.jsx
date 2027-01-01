@@ -1,5 +1,5 @@
 import { editHistory, revise, ruleSource, togglePurpose, noSendDemo, visibleSelection, loadWorkspace, actions, modes, choices, uses, fields, blank, resources, validate, equal, change, resolve, template, importDraft, workspace } from './policy.js'
-import { sampleView, lineSelection, remainingTime, execute, excerpts, outboundSample, decide, durations, sampleOf, issue, expire } from './simulate.js'
+import { maskText, sampleView, lineSelection, remainingTime, execute, excerpts, outboundSample, decide, durations, sampleOf, issue, expire } from './simulate.js'
 import { workspaceSnapshot, workspaceRisks, rememberEditor, resumeEditor, expansions, decision, saveDraft } from './review.js'
 import { strings } from './strings.js'
 import css from './style.css' with { type: 'text' }
@@ -115,7 +115,7 @@ window.__ModuleLoader__.load({
             <details><summary>{t("raw")}</summary><textarea aria-label={t("raw")} rows={10} maxLength={8192} value={mock} onChange={e => setMock(e.target.value)}/></details>
           </> : <textarea aria-label={t("mock")} rows={2} maxLength={8192} value={mock} onChange={e => setMock(e.target.value)}/>}
         </div>}
-        <small>{t("previewHint")}</small>
+        <small>{t("previewHint")} · {format(result.view,t)}</small>
         <pre>{result.read === "allow" ? !result.view ? t("needView") : sampleOf(item,result,mock) ?? t("noSample") : format(result.read,t)}</pre>
         <div className="pg-line"><Button onClick={restore}>{t(local ? "restore":"revert")}</Button>
           {test && <Button onClick={test}>{t("test")}</Button>}
@@ -129,6 +129,32 @@ window.__ModuleLoader__.load({
         <strong>{t("viewOptions")}</strong>{describe(modes)}
         <strong>{t("purposeHint")}</strong>{describe(uses)}
       </details>
+    }
+    function MaskPanel({t,close}) {
+      const [input,setInput] = useState("")
+      const [target,setTarget] = useState("")
+      const [alias,setAlias] = useState("")
+      const [result,showResult] = useState(null)
+      function field(label,value,set,rows) {
+        return <label>{t(label)}<textarea rows={rows} value={value} autoComplete="off" spellCheck={false} autoCorrect="off" autoCapitalize="off"
+          onChange={e => { set(e.target.value); showResult(null) }}/></label>
+      }
+      function loadExample() {
+        if ((input || target || alias) && !window.confirm(t("maskReplace"))) return
+        setInput(t("maskDemoText")); setTarget("LAB-PC-17"); setAlias("DEMO-PC"); showResult(null)
+      }
+      return <section className="pg-box pg-example" aria-label={t("maskTitle")}>
+        <div className="pg-line"><strong>{t("maskTitle")}</strong><span className="pg-grow"/>
+          <Button onClick={close}>{t("maskClose")}</Button></div>
+        <p>{t("maskHelp")}</p>
+        <Button onClick={loadExample}>{t("maskExample")}</Button>
+        {field("maskInput",input,setInput,4)}
+        <div className="pg-line pg-mask-fields">{field("maskTarget",target,setTarget,1)}{field("maskAlias",alias,setAlias,1)}</div>
+        <div className="pg-line"><Button active onClick={() => showResult(maskText(input,target,alias))}>{t("maskRun")}</Button>
+          <Button onClick={() => {setInput("");setTarget("");setAlias("");showResult(null)}}>{t("maskClear")}</Button></div>
+        <div role="status">{result && t(result.status)}{result?.count && " · " + result.count}</div>
+        {result?.output && <><pre tabIndex={0}>{result.output}</pre><small>{t("maskReview")}</small></>}
+      </section>
     }
     function Example({t,close}) {
       const doc = {id:"docs"}
@@ -170,7 +196,7 @@ window.__ModuleLoader__.load({
       const permitted = ["allow","granted"].includes(decision)
       const selectedLines = new Set(selected)
       const invalidRange = range.trim() && !selected.length
-      const showLines = lines.length > 0 && (eligible || permitted || decision === "needLines")
+      const showLines = lines.length > 0 && (eligible || permitted || decision === "needLines" || decision === "noSample")
       function run() {
         const next = execute(result,query,sample,grants)
         update(next.grants)
@@ -192,7 +218,7 @@ window.__ModuleLoader__.load({
         {outbound && <>{control("target",["proxy","demoA","demoB"])}{control("purpose",demo?["infer"]:uses)}</>}
         </div>
         {showLines && <fieldset className="pg-excerpts"><legend>{t("chooseLines")} · {selected.length} / {lines.length}</legend>
-          <label className="pg-range">{t("rangeLabel")}<textarea rows={1} value={range} placeholder="1, 3-5" aria-invalid={!!invalidRange}
+          <label className="pg-range">{t("rangeLabel")}<textarea rows={1} value={range} placeholder={demo ? "1, 3" : lines.slice(0,2).map(row => row.line).join(", ")} aria-invalid={!!invalidRange}
             onChange={e => {
               const text = e.target.value
               setRange(text); setSelected(lineSelection(text,lines) ?? []); show(null)
@@ -372,7 +398,7 @@ window.__ModuleLoader__.load({
       function step(action) {
         setHistory(revise(history,action))
         bump(n => n+1); notify(action === "undo" ? "undone" : "redone"); check([])
-        if (panel !== "diff" && panel !== "example") open("")
+        if (panel !== "diff" && panel !== "example" && panel !== "mask") open("")
       }
       function clearFilters() {
         filter("all"); scope("check"); find(""); check([])
@@ -406,7 +432,7 @@ window.__ModuleLoader__.load({
       }
       const toggle = k => open(panel === k ? "" : k)
       return <>
-        <div className="pg-line pg-head"><strong>{t("title")}</strong><small>0.0.4</small><b>{t("notice")}</b>
+        <div className="pg-line pg-head"><strong>{t("title")}</strong><small>0.0.5</small><b>{t("notice")}</b>
           {onClose && <Button data-pg-close="" onClick={close} aria-label={t("close")}>×</Button>}</div>
         <p>{t("boundary")} {space ? space.title || t("local") : t("noWorkspace")}</p>
         <nav className="pg-line">{["global","local","grants"].map(k => <Button key={k} active={tab === k} aria-pressed={tab===k} disabled={!space && k!=="global"} onClick={() => tab !== k && reset(k)}>{t(k)}</Button>)}
@@ -419,6 +445,10 @@ window.__ModuleLoader__.load({
         {message && <div role="status" className="pg-box">{t(message)} {message === "conflict" && <Button onClick={() => reset()}>{t("reload")}</Button>}</div>}
         {tab === "grants" ? !conflict && <Grants {...{t,items,item,select,result,mock}} space={space.workspaceId} configure={() => reset("local")}/> : <>
           <p>{t(local ? "localHint" : "generalHint")}</p>
+          <div className="pg-line pg-box"><strong>{t("coverage")}</strong><span>{t("coverageOff")}</span><span className="pg-grow"/>
+            <Button active={panel === "mask"} aria-expanded={panel === "mask"} onClick={() => toggle("mask")}>{t(panel === "mask" ? "maskClose" : "maskTitle")}</Button>
+          </div>
+          {panel === "mask" && <MaskPanel t={t} close={() => open("")}/>}
           <SettingGuide t={t}/>
           <div className="pg-line">
             <Button active={panel === "example"} aria-expanded={panel === "example"} onClick={() => toggle("example")}>{t("tryDocs")}</Button>
