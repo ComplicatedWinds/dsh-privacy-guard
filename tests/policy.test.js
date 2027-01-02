@@ -1,7 +1,8 @@
+import { numberEdit, parseInput } from '../src/input.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { editHistory, revise, ruleSource, togglePurpose, loadWorkspace, visibleSelection, actions, builtins, fields, modes, uses, choices, resources, blank, change, importDraft, resolve, template, validate, workspace } from '../src/policy.js'
-import { maskText, sampleView, lineSelection, remainingTime, excerpts, outboundSample, execute, decide, expire, grantKey, issue, sampleOf, tableSample } from '../src/simulate.js'
+import { maskText, numericText, sampleType, sampleView, lineSelection, remainingTime, excerpts, outboundSample, execute, decide, expire, grantKey, issue, sampleOf, tableSample } from '../src/simulate.js'
 import { workspaceSnapshot, workspaceRisks, rememberEditor, resumeEditor, decision, expansions, saveDraft } from '../src/review.js'
 import { strings } from '../src/strings.js'
 const resource = id => builtins.find(x => x.id === id)
@@ -277,7 +278,7 @@ test('packaged entry points and metadata agree', async () => {
   const read = filename => readFile(new URL('../'+filename,import.meta.url),'utf8')
   const pkg = JSON.parse(await read('package.json'))
   const host = await import('../index.js')
-  assert.equal(pkg.version,'0.0.5')
+  assert.equal(pkg.version,'0.0.6')
   assert.equal(pkg.author,'bihongcue876')
   assert.equal(host.name,pkg.name)
   assert.equal(typeof host.apply,'function')
@@ -704,4 +705,98 @@ test('structured replacement rejects escaped controls even in list entries', () 
   }
   assert.equal(sampleOf(table,{view:'EMPTY'},'ignored'),'{}')
   assert.equal(sampleOf({kind:'folder'},{view:'EMPTY'},'ignored'),'[]')
+})
+
+test('masking withholds a hidden or compatibility spelling even across replacement boundaries', () => {
+  const key = 'LAB-PC-17'
+  for (const variant of ['LAB-\u200bPC-17','LAB-\u2800PC-17','ＬＡＢ-PC-17','LAB-\ufeffPC-17','LAB-\ufe0fPC-17']) {
+    assert.deepEqual(maskText(key,key,variant),{status:'maskVariant'})
+    assert.deepEqual(maskText(key+' '+variant,key,'DEMO-PC'),{status:'maskVariant'})
+    assert.deepEqual(maskText(variant,key,'DEMO-PC'),{status:'maskNoMatch'})
+  }
+  assert.deepEqual(maskText('ab\u200bb','ab','a'),{status:'maskVariant'})
+  assert.equal(maskText('X 👩‍💻','X','OK').output,'OK 👩‍💻')
+  assert.equal(maskText('LAB lab','LAB','PC').output,'PC lab')
+})
+
+test('blank braille cells cannot be masked, selected, previewed or approved', () => {
+  const raw = ' \u2800\u200b', table = {kind:'table'}, r = {...rule,view:'MOCK'}
+  assert.deepEqual(maskText('id','id',raw),{status:'maskMissing'})
+  assert.equal(sampleOf(resource('docs'),r,raw),null)
+  assert.equal(issue(r,q,raw,'once'),null)
+  assert.deepEqual(excerpts(resource('docs'),r,'ok\n'+raw+'\nlast').map(x=>x.line),[1,3])
+  assert.equal(sampleOf(table,r,JSON.stringify([{name:'v',type:'list',value:[raw],share:true,view:'MOCK'}]),true),null)
+  assert.equal(sampleOf(resource('docs'),r,'⠁⠃'),'⠁⠃')
+})
+
+test('duplicate and escaped row keys block editing and all previews regardless of order', () => {
+  for (const pair of ['"share":true,"share":false','"share":false,"sh\\u0061re":true','"share":true,"share":true','"v\\u0069ew":"HIDDEN","share":true']) {
+    const text = `[{"name":"note","type":"text",${pair},"view":"MOCK","value":"B17"}]`
+    assert.throws(() => parseInput(text),/duplicateKey/)
+    for (const send of [true,false]) assert.equal(sampleOf({kind:'table'},{view:'MOCK'},text,send),null)
+  }
+})
+
+test('token checks respect string boundaries, separate objects and nested duplicates', () => {
+  const row = {name:"note",value:'"share":true, {"view":"MOCK"}, 1e-400 \\ "',nested:{share:true},share:false}
+  assert.deepEqual(parseInput(JSON.stringify([row,row])),[row,row])
+  assert.throws(() => parseInput('{"x":[{"id":1,"id":2}]}'),/duplicateKey/)
+  assert.throws(() => parseInput('[1,]'),SyntaxError)
+})
+
+test('ambiguous settings cannot override a block through templates or saved workspace review', () => {
+  const raw = '{"version":1,"rules":{"docs":{"send":"deny","s\\u0065nd":"allow"}},"custom":[]}' 
+  assert.throws(() => importDraft(raw,blank()),/duplicateKey/)
+  assert.deepEqual(workspaceRisks([['w',raw]],blank(),blank()),[{workspaceId:'w',field:'unreadable'}])
+})
+
+test('form and JSON reject precision loss, overflow and underflow before approval', () => {
+  const r = {...rule,view:'MOCK'}, item = {kind:'table'}
+  const base = {name:'amount',type:'number',view:'MOCK',share:true}
+  for (const raw of ['9007199254740990.5','9007199254740993','1e-400','-1e-400','4e-324','1e400','0.10000000000000001']) {
+    assert.equal(numberEdit(raw),raw)
+    const form = JSON.stringify([{...base,value:numberEdit(raw)}])
+    const advanced = form.replace(JSON.stringify(raw),raw)
+    assert.throws(() => parseInput(advanced),/lossyNumber/)
+    for (const text of [form,advanced]) {
+      const {sample} = outboundSample(item,r,text)
+      assert.equal(sample,null)
+      assert.equal(issue(r,send,sample,'once'),null)
+    }
+  }
+})
+
+test('ordinary decimals and exponents round trip while unfinished entries stay editable', () => {
+  for (const raw of ['-1.25','1.2300e2','0.1','0.000001','1e-7','5e-324','0e-400','9007199254740991']) {
+    assert.equal(numberEdit(raw),Number(raw))
+    assert.equal(parseInput(raw),Number(raw))
+  }
+  for (const raw of ['','-','1.','1e-','00123','0x10','Infinity']) assert.equal(numberEdit(raw),raw)
+})
+
+test('malformed JSON values cannot trigger object conversion in number fields', () => {
+  for (const value of [{toString:1},[{toString:1}],null,true]) {
+    assert.equal(numericText(value),'')
+    const row = {name:'bad',type:'number',value,view:'MOCK',share:true}
+    assert.equal(sampleOf({kind:'table'},{view:'MOCK'},JSON.stringify([row]),true),null)
+    assert.deepEqual(sampleType(row,'text'),{type:'text',value:'',share:false})
+  }
+})
+
+test('converting a rejected number to text retains its spelling but requires fresh opt-in', () => {
+  for (const raw of ['00123','1e-400','9007199254740990.5','9007199254740993']) {
+    const row = {name:'code',type:'number',view:'MOCK',value:numberEdit(raw),share:true}
+    const converted = {...row,...sampleType(row,'text')}
+    assert.equal(converted.value,raw)
+    assert.equal(converted.share,false)
+    assert.throws(() => tableSample(JSON.stringify([converted]),true))
+    assert.equal(JSON.parse(tableSample(JSON.stringify([{...converted,share:true}]),true)).code,raw)
+  }
+  assert.equal(numericText(0),'0')
+})
+
+test('standalone combining marks do not become a sample, accented text and emoji remain intact', () => {
+  const r = {view:'MOCK'}
+  assert.equal(sampleOf(resource('docs'),r,'\u0301\u2800'),null)
+  for (const text of ['e\u0301','👩‍💻','🧑🏽‍🔬','中文']) assert.equal(sampleOf(resource('docs'),r,text),text)
 })

@@ -1,3 +1,4 @@
+import { parseInput } from './input.js'
 import { actions, blank, choices, equal, loadWorkspace, resolve, resources, validate } from './policy.js'
 
 // Treat incomparable views as requiring a decision. Only known reductions skip it.
@@ -62,7 +63,7 @@ export function workspaceRisks(rows, before, after) {
     let workspaceId = encoded
     try {
       workspaceId = decodeURIComponent(encoded)
-      const layer = JSON.parse(text)
+      const layer = parseInput(text)
       const {draft:oldLocal,stale:oldStale} = loadWorkspace(layer,before)
       const {draft:newLocal,stale:newStale} = loadWorkspace(layer,after)
       // Both resolved layers omit retired IDs, so report newly orphaned overrides separately.

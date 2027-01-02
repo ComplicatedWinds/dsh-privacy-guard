@@ -1,4 +1,42 @@
 (() => {
+  // src/input.js
+  function decimal(text) {
+    const [coefficient, exponent = "0"] = text.toLowerCase().split("e");
+    const [whole, fraction = ""] = coefficient.replace(/^-/, "").split(".");
+    const digits = (whole + fraction).replace(/^0+/, "");
+    if (!digits) return "0";
+    let end = digits.length;
+    while (digits[end - 1] === "0") end--;
+    const power = Number(exponent) - fraction.length + digits.length - end;
+    return digits.slice(0, end) + "e" + power;
+  }
+  function numberEdit(text) {
+    if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(text)) return text;
+    const value = Number(text);
+    if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value)) return text;
+    return decimal(text) === decimal(String(value)) ? value : text;
+  }
+  function parseInput(text) {
+    if (typeof text !== "string") throw new Error("invalid");
+    const parsed = JSON.parse(text);
+    const objects = [];
+    const tokens = /"(?:[^"\\]|\\.)*"|[{}]|-?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?/g;
+    for (const match of text.matchAll(tokens)) {
+      const token = match[0];
+      if (token === "{") objects.push(/* @__PURE__ */ new Set());
+      else if (token === "}") objects.pop();
+      else if (token[0] === '"') {
+        let next = match.index + token.length;
+        while (/\s/.test(text[next])) next++;
+        if (text[next] !== ":") continue;
+        const key = JSON.parse(token), keys2 = objects.at(-1);
+        if (keys2.has(key)) throw new Error("duplicateKey");
+        keys2.add(key);
+      } else if (typeof numberEdit(token) !== "number") throw new Error("lossyNumber");
+    }
+    return parsed;
+  }
+
   // src/policy.js
   var actions = ["list", "read", "write", "send"];
   var modes = ["REAL", "LOCKED", "MOCK", "EMPTY", "HIDDEN", "MINIMAL", "ISOLATED"];
@@ -105,7 +143,7 @@
   }
   function importDraft(text, layer, parent = blank()) {
     check(text.length <= 65536);
-    const incoming = validate(JSON.parse(text));
+    const incoming = validate(parseInput(text));
     check(!incoming.custom.length);
     let next = layer;
     for (const [id2, rule] of Object.entries(incoming.rules)) {
@@ -169,8 +207,9 @@
 
   // src/simulate.js
   var breaks = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/;
-  var visible = (text) => typeof text === "string" && /[^\p{White_Space}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(text);
+  var visible = (text) => typeof text === "string" && /[^\u2800\p{M}\p{White_Space}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(text);
   var unsafeControls = /[\u0000-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+  var comparable = (text) => text.replace(/[\u2800\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").normalize("NFKC");
   function maskText(input, target, alias) {
     if (![input, target, alias].every(visible)) return { status: "maskMissing" };
     if (input.length > 16384 || target.length > 256 || alias.length > 256 || [target, alias].some((s) => breaks.test(s) || s !== s.trim()) || [input, target, alias].some((s) => unsafeControls.test(s))) return { status: "maskInvalid" };
@@ -181,6 +220,7 @@
     if (input.length + count * (alias.length - target.length) > 65536) return { status: "maskLimit" };
     const output = parts.join(alias);
     if (output.includes(target)) return { status: "maskConflict" };
+    if (comparable(output).includes(comparable(target))) return { status: "maskVariant" };
     return { status: "maskDone", count, output };
   }
   function assert(ok) {
@@ -188,7 +228,7 @@
   }
   function tableSample(text, outbound) {
     assert(typeof text === "string" && text.length <= 32768);
-    const rows = JSON.parse(text);
+    const rows = parseInput(text);
     assert(Array.isArray(rows) && rows.length && rows.length <= 32);
     const out = /* @__PURE__ */ Object.create(null), names = /* @__PURE__ */ new Set();
     for (const row of rows) {
@@ -248,6 +288,15 @@
       }
     }
     return { REAL: "[example]", LOCKED: "[example]", MINIMAL: "[summary]", ISOLATED: "[sandbox]" }[rule.view] ?? null;
+  }
+  function numericText(value) {
+    return typeof value === "number" || typeof value === "string" ? String(value) : "";
+  }
+  function sampleType(row, kind) {
+    const type = kind === "array" ? "list" : kind;
+    let value = type === "boolean" ? false : type === "list" ? [] : "";
+    if (row.view === "MOCK" && row.type === "number" && type === "text") value = numericText(row.value);
+    return { type, value, share: false };
   }
   function sampleView(row, view) {
     return { view, share: false, value: view === "MOCK" && row.type === "boolean" ? false : void 0 };
@@ -384,7 +433,7 @@
       let workspaceId = encoded;
       try {
         workspaceId = decodeURIComponent(encoded);
-        const layer = JSON.parse(text);
+        const layer = parseInput(text);
         const { draft: oldLocal, stale: oldStale } = loadWorkspace(layer, before);
         const { draft: newLocal, stale: newStale } = loadWorkspace(layer, after);
         const alreadyStale = new Set(oldStale);
@@ -606,7 +655,7 @@
       "yes": "是",
       "no": "否",
       "raw": "高级 JSON 编辑",
-      "mockError": "请检查字段名、类型和示例值。超出安全整数范围的编号请用文本填写。",
+      "mockError": "请检查字段名、类型和示例值。至少需要一个可见字段。",
       "previewSize": "字节",
       "sampleKind": "测试字段类型",
       "array": "字符串列表",
@@ -737,7 +786,14 @@
       "maskNoMatch": "没有找到完全匹配的内容，未展示原文。请核对大小写。",
       "maskLimit": "替换结果过长，请分段处理。",
       "maskDone": "已替换次数",
-      "maskReview": "仅替换了指定文字，其他内容保持原样。使用前请核对结果。"
+      "maskReview": "仅替换了指定文字，其他内容保持原样。使用前请核对结果。",
+      "maskVariant": "结果中仍有与查找原文相似的文字，可能包含零宽字符或全角字符。未展示结果，请检查原文和替换值。",
+      "duplicateKey": "同一对象内有重复的 JSON 属性。请在「高级 JSON 编辑」中为每个属性只保留一个值。",
+      "duplicateTemplate": "模板中有重复的 JSON 属性，请核对并删除重复项后重新导入。",
+      "lossyNumber": "数字超出安全范围或转换后会改变数值。请在「高级 JSON 编辑」中改用文本类型，并给原值加上双引号。",
+      "numberHint": "请输入完整数字，或将类型改为「文本」保留输入。改为文本后需重新勾选分享。",
+      "badTableJson": "请在「高级 JSON 编辑」中修正 JSON 格式。",
+      "badTableShape": "请在「高级 JSON 编辑」中检查数组格式、字段名和可见内容，最多可填 32 个字段。"
     },
     "en": {
       "all": "All categories",
@@ -916,7 +972,7 @@
       "yes": "Yes",
       "no": "No",
       "raw": "Edit JSON",
-      "mockError": "Check field names, types and sample values. Use text for identifiers beyond the safe integer range.",
+      "mockError": "Check field names, types and values. At least one visible field is required.",
       "previewSize": "bytes",
       "sampleKind": "Sample field type",
       "array": "String list",
@@ -1047,7 +1103,14 @@
       "maskNoMatch": "No exact match. Check capitalization. Input is not repeated here.",
       "maskLimit": "Result too long. Process smaller sections.",
       "maskDone": "Replacements",
-      "maskReview": "Only the specified text was replaced. Check the result before using it."
+      "maskReview": "Only the specified text was replaced. Check the result before using it.",
+      "maskVariant": "A match remains after checking invisible characters and compatibility forms. Output withheld. Check the input and replacement.",
+      "duplicateKey": "Duplicate JSON key. Open “Edit JSON” and keep one value per key in each object.",
+      "duplicateTemplate": "Duplicate JSON key in the template. Remove the duplicate and import again.",
+      "lossyNumber": "An unsafe or rounded number was found. In “Edit JSON”, set its type to text and quote the original value.",
+      "numberHint": "Enter a valid number or switch to Text to keep the input. Select sharing again after switching.",
+      "badTableJson": "Correct the JSON syntax in “Edit JSON”.",
+      "badTableShape": "In “Edit JSON”, check the array, field names and views. Use up to 32 fields."
     }
   };
 
@@ -1066,10 +1129,10 @@
     let target = globalKey;
     try {
       const raw = localStorage.getItem(target);
-      const common = raw === null ? blank() : validate(JSON.parse(raw));
+      const common = raw === null ? blank() : validate(parseInput(raw));
       target = key;
       const text = key === globalKey ? raw : localStorage.getItem(key);
-      const { draft, stale } = key === globalKey ? { draft: common } : loadWorkspace(text === null ? blank() : JSON.parse(text), common);
+      const { draft, stale } = key === globalKey ? { draft: common } : loadWorkspace(text === null ? blank() : parseInput(text), common);
       return { raw, common, text, draft, stale };
     } catch {
       return { failed: target };
@@ -1092,23 +1155,49 @@
       function Button({ children, active, ...props }) {
         return /* @__PURE__ */ React.createElement("button", { type: "button", className: active ? "pg-btn pg-active" : "pg-btn", ...props }, children);
       }
+      function NumberField({ t, value, change: change2 }) {
+        const [typing, setTyping] = useState(null);
+        const text = typing && Object.is(typing.value, value) ? typing.text : numericText(value);
+        const invalid = typeof value !== "number";
+        return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
+          "input",
+          {
+            type: "text",
+            "aria-label": t("sampleValue"),
+            "aria-invalid": invalid,
+            placeholder: t("sampleValue"),
+            value: text,
+            maxLength: 512,
+            onBlur: () => setTyping(null),
+            onChange: (e) => {
+              const text2 = e.target.value, next = numberEdit(text2);
+              setTyping({ text: text2, value: next });
+              change2(next);
+            }
+          }
+        ), invalid && /* @__PURE__ */ React.createElement("small", { role: "status" }, t("numberHint")));
+      }
       function SampleFields({ t, mock, setMock }) {
         let rows;
         try {
-          rows = JSON.parse(mock);
-          if (!Array.isArray(rows) || rows.length > 32 || !rows.every((row) => row && typeof row.name === "string" && ["MOCK", "EMPTY", "HIDDEN"].includes(row.view))) return null;
-        } catch {
-          return null;
+          rows = parseInput(mock);
+          if (!Array.isArray(rows) || rows.length > 32 || !rows.every((row) => row && typeof row.name === "string" && (row.type === void 0 || typeof row.type === "string") && ["MOCK", "EMPTY", "HIDDEN"].includes(row.view))) {
+            return /* @__PURE__ */ React.createElement("p", { role: "alert" }, t("badTableShape"));
+          }
+        } catch (error) {
+          const reason = ["duplicateKey", "lossyNumber"].includes(error.message) ? error.message : "badTableJson";
+          return /* @__PURE__ */ React.createElement("p", { role: "alert" }, t(reason));
         }
+        const numberError = rows.some((row) => row.view === "MOCK" && row.type === "number" && typeof row.value !== "number");
         const save = (next) => setMock(JSON.stringify(next, null, 2));
         function editRow(i, changes) {
           save(rows.map((r, j) => i === j ? { ...r, ...changes } : r));
         }
-        return /* @__PURE__ */ React.createElement("div", { className: "pg-samples" }, rows.map((row, i) => {
+        return /* @__PURE__ */ React.createElement("div", { className: "pg-samples" }, !numberError && sampleOf({ kind: "table" }, { view: "MOCK" }, mock) === null && /* @__PURE__ */ React.createElement("p", { role: "alert" }, t("mockError")), rows.map((row, i) => {
           const type = row.type === "list" ? "array" : row.type || "text";
           const options = Array.isArray(row.options) ? row.options.filter((o) => typeof o === "string") : [];
           const value = ["string", "boolean", "number"].includes(typeof row.value) ? String(row.value) : "";
-          return /* @__PURE__ */ React.createElement("fieldset", { key: i }, /* @__PURE__ */ React.createElement("legend", null, i + 1), /* @__PURE__ */ React.createElement("input", { value: row.name, "aria-label": t("field"), placeholder: t("field"), maxLength: 40, onChange: (e) => editRow(i, { name: e.target.value }) }), /* @__PURE__ */ React.createElement(Pick, { t, label: t("view"), options: ["MOCK", "EMPTY", "HIDDEN"], value: row.view, set: (view) => editRow(i, sampleView(row, view)) }), row.view !== "HIDDEN" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Pick, { t, label: t("sampleKind"), options: ["text", "number", "boolean", "date", "enum", "array"], value: type, set: (k) => editRow(i, { type: k === "array" ? "list" : k, value: k === "boolean" ? false : k === "array" ? [] : "", share: false }) }), row.view === "MOCK" && (type === "boolean" ? /* @__PURE__ */ React.createElement(Pick, { t, label: t("sampleValue"), options: ["yes", "no"], empty: typeof row.value === "boolean" ? void 0 : "—", value: typeof row.value !== "boolean" ? "" : row.value ? "yes" : "no", set: (v) => editRow(i, { value: v === void 0 ? void 0 : v === "yes" }) }) : type === "enum" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("input", { "aria-label": t("options"), placeholder: t("options"), value: options.join(","), onChange: (e) => editRow(i, { options: e.target.value.split(","), value: void 0 }) }), /* @__PURE__ */ React.createElement("select", { "aria-label": t("sampleValue"), value, onChange: (e) => editRow(i, { value: e.target.value }) }, /* @__PURE__ */ React.createElement("option", { value: "" }, "—"), options.map((o, j) => /* @__PURE__ */ React.createElement("option", { key: j, value: o }, o)))) : type === "array" ? /* @__PURE__ */ React.createElement("small", null, t("listValue")) : /* @__PURE__ */ React.createElement("input", { "aria-label": t("sampleValue"), type: type === "number" || type === "date" ? type : "text", placeholder: t("sampleValue"), value, maxLength: 512, onChange: (e) => editRow(i, { value: type === "number" && e.target.value !== "" ? Number(e.target.value) : e.target.value }) })), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: row.share === true, onChange: (e) => editRow(i, { share: e.target.checked }) }), t("share"))), /* @__PURE__ */ React.createElement(Button, { onClick: () => save(rows.filter((_, j) => i !== j)) }, t("remove")));
+          return /* @__PURE__ */ React.createElement("fieldset", { key: i }, /* @__PURE__ */ React.createElement("legend", null, i + 1), /* @__PURE__ */ React.createElement("input", { value: row.name, "aria-label": t("field"), placeholder: t("field"), maxLength: 40, onChange: (e) => editRow(i, { name: e.target.value }) }), /* @__PURE__ */ React.createElement(Pick, { t, label: t("view"), options: ["MOCK", "EMPTY", "HIDDEN"], value: row.view, set: (view) => editRow(i, sampleView(row, view)) }), row.view !== "HIDDEN" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Pick, { t, label: t("sampleKind"), options: ["text", "number", "boolean", "date", "enum", "array"], value: type, set: (k) => editRow(i, sampleType(row, k)) }), row.view === "MOCK" && (type === "boolean" ? /* @__PURE__ */ React.createElement(Pick, { t, label: t("sampleValue"), options: ["yes", "no"], empty: typeof row.value === "boolean" ? void 0 : "—", value: typeof row.value !== "boolean" ? "" : row.value ? "yes" : "no", set: (v) => editRow(i, { value: v === void 0 ? void 0 : v === "yes" }) }) : type === "enum" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("input", { "aria-label": t("options"), placeholder: t("options"), value: options.join(","), onChange: (e) => editRow(i, { options: e.target.value.split(","), value: void 0 }) }), /* @__PURE__ */ React.createElement("select", { "aria-label": t("sampleValue"), value, onChange: (e) => editRow(i, { value: e.target.value }) }, /* @__PURE__ */ React.createElement("option", { value: "" }, "—"), options.map((o, j) => /* @__PURE__ */ React.createElement("option", { key: j, value: o }, o)))) : type === "array" ? /* @__PURE__ */ React.createElement("small", null, t("listValue")) : type === "number" ? /* @__PURE__ */ React.createElement(NumberField, { t, value: row.value, change: (value2) => editRow(i, { value: value2 }) }) : /* @__PURE__ */ React.createElement("input", { "aria-label": t("sampleValue"), type: type === "date" ? type : "text", placeholder: t("sampleValue"), value, maxLength: 512, onChange: (e) => editRow(i, { value: e.target.value }) })), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: row.share === true, onChange: (e) => editRow(i, { share: e.target.checked }) }), t("share"))), /* @__PURE__ */ React.createElement(Button, { onClick: () => save(rows.filter((_, j) => i !== j)) }, t("remove")));
         }), /* @__PURE__ */ React.createElement(Button, { disabled: rows.length >= 32, onClick: () => save([...rows, { name: "", type: "text", view: "MOCK", value: "", share: false }]) }, t("addField")));
       }
       function Editor({ t, item, parent, rule, result, patch, restore, mock, setMock, test, remove, local }) {
@@ -1128,7 +1217,7 @@
               set: (v) => patch(k, v)
             }
           ), /* @__PURE__ */ React.createElement("b", null, format(result[k], t))), /* @__PURE__ */ React.createElement("small", null, t(k === "send" && fixed ? "noSendDemo" : k + "Help")), (k === "read" || k === "send") && !disabled && result[k] && result[k] !== "deny" && !result.view && /* @__PURE__ */ React.createElement("small", null, t("needView")), k === "send" && !disabled && result.send && result.send !== "deny" && !purposes.length && /* @__PURE__ */ React.createElement("small", null, t("needsPurpose")), k === "view" && result.view && /* @__PURE__ */ React.createElement("small", null, t(result.view), " · ", t(result.view + "Help")));
-        }), !fixed && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", disabled: !!parent.hard, checked: !!result.hard, onChange: (e) => patch("hard", e.target.checked || void 0) }), t("hard")), /* @__PURE__ */ React.createElement("small", null, t(parent.hard ? "blocked" : "hardHelp")), /* @__PURE__ */ React.createElement("fieldset", { disabled: !!result.hard }, /* @__PURE__ */ React.createElement("legend", null, t("purposes"), " · ", format(result.purposes, t)), /* @__PURE__ */ React.createElement("small", null, t(local && rule.purposes?.length === 0 ? "excludePurposes" : "purposesHelp")), uses.map((u) => /* @__PURE__ */ React.createElement("label", { key: u, title: t(u + "Help") }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: purposes.includes(u), onChange: (e) => patch("purposes", togglePurpose(purposes, parent.purposes, u, e.target.checked)) }), t(u))), rule.purposes && /* @__PURE__ */ React.createElement(Button, { onClick: () => patch("purposes", void 0) }, t(local ? "inherit" : "unsetPurpose")))), result.view === "MOCK" && /* @__PURE__ */ React.createElement("div", { className: "pg-stack" }, t("mock"), item.kind === "table" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t("tableHelp")), /* @__PURE__ */ React.createElement(SampleFields, { ...{ t, mock, setMock } }), sampleOf(item, result, mock) === null && /* @__PURE__ */ React.createElement("p", { role: "alert" }, t("mockError")), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, t("raw")), /* @__PURE__ */ React.createElement("textarea", { "aria-label": t("raw"), rows: 10, maxLength: 8192, value: mock, onChange: (e) => setMock(e.target.value) }))) : /* @__PURE__ */ React.createElement("textarea", { "aria-label": t("mock"), rows: 2, maxLength: 8192, value: mock, onChange: (e) => setMock(e.target.value) })), /* @__PURE__ */ React.createElement("small", null, t("previewHint"), " · ", format(result.view, t)), /* @__PURE__ */ React.createElement("pre", null, result.read === "allow" ? !result.view ? t("needView") : sampleOf(item, result, mock) ?? t("noSample") : format(result.read, t)), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: restore }, t(local ? "restore" : "revert")), test && /* @__PURE__ */ React.createElement(Button, { onClick: test }, t("test")), remove && /* @__PURE__ */ React.createElement(Button, { onClick: remove }, t("remove"))));
+        }), !fixed && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", disabled: !!parent.hard, checked: !!result.hard, onChange: (e) => patch("hard", e.target.checked || void 0) }), t("hard")), /* @__PURE__ */ React.createElement("small", null, t(parent.hard ? "blocked" : "hardHelp")), /* @__PURE__ */ React.createElement("fieldset", { disabled: !!result.hard }, /* @__PURE__ */ React.createElement("legend", null, t("purposes"), " · ", format(result.purposes, t)), /* @__PURE__ */ React.createElement("small", null, t(local && rule.purposes?.length === 0 ? "excludePurposes" : "purposesHelp")), uses.map((u) => /* @__PURE__ */ React.createElement("label", { key: u, title: t(u + "Help") }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: purposes.includes(u), onChange: (e) => patch("purposes", togglePurpose(purposes, parent.purposes, u, e.target.checked)) }), t(u))), rule.purposes && /* @__PURE__ */ React.createElement(Button, { onClick: () => patch("purposes", void 0) }, t(local ? "inherit" : "unsetPurpose")))), result.view === "MOCK" && /* @__PURE__ */ React.createElement("div", { className: "pg-stack" }, t("mock"), item.kind === "table" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t("tableHelp")), /* @__PURE__ */ React.createElement(SampleFields, { ...{ t, mock, setMock } }), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, t("raw")), /* @__PURE__ */ React.createElement("textarea", { "aria-label": t("raw"), rows: 10, maxLength: 8192, value: mock, onChange: (e) => setMock(e.target.value) }))) : /* @__PURE__ */ React.createElement("textarea", { "aria-label": t("mock"), rows: 2, maxLength: 8192, value: mock, onChange: (e) => setMock(e.target.value) })), /* @__PURE__ */ React.createElement("small", null, t("previewHint"), " · ", format(result.view, t)), /* @__PURE__ */ React.createElement("pre", null, result.read === "allow" ? !result.view ? t("needView") : sampleOf(item, result, mock) ?? t("noSample") : format(result.read, t)), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: restore }, t(local ? "restore" : "revert")), test && /* @__PURE__ */ React.createElement(Button, { onClick: test }, t("test")), remove && /* @__PURE__ */ React.createElement(Button, { onClick: remove }, t("remove"))));
       }
       function SettingGuide({ t }) {
         const describe = (keys2) => /* @__PURE__ */ React.createElement("dl", null, keys2.map((k) => /* @__PURE__ */ React.createElement("div", { key: k }, /* @__PURE__ */ React.createElement("dt", null, t(k)), /* @__PURE__ */ React.createElement("dd", null, t(k + "Help")))));
@@ -1470,7 +1559,7 @@
           }
         }
         const toggle = (k) => open(panel === k ? "" : k);
-        return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.5"), /* @__PURE__ */ React.createElement("b", null, t("notice")), onClose && /* @__PURE__ */ React.createElement(Button, { "data-pg-close": "", onClick: close, "aria-label": t("close") }, "×")), /* @__PURE__ */ React.createElement("p", null, t("boundary"), " ", space ? space.title || t("local") : t("noWorkspace")), /* @__PURE__ */ React.createElement("nav", { className: "pg-line" }, ["global", "local", "grants"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: tab === k, "aria-pressed": tab === k, disabled: !space && k !== "global", onClick: () => tab !== k && reset(k) }, t(k))), tab !== "grants" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement("small", { role: "status" }, dirty && t("dirty")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.past.length, onClick: () => step("undo") }, t("undo")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.future.length, onClick: () => step("redo") }, t("redo")), /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict, active: dirty, onClick: preview }, t(panel === "diff" ? "diff" : "save")))), otherEdits > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("pendingEditors"), " · ", otherEdits), saved.stale?.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("stale"), " · ", saved.stale.length), message && /* @__PURE__ */ React.createElement("div", { role: "status", className: "pg-box" }, t(message), " ", message === "conflict" && /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload"))), tab === "grants" ? !conflict && /* @__PURE__ */ React.createElement(Grants, { ...{ t, items, item, select, result, mock }, space: space.workspaceId, configure: () => reset("local") }) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t(local ? "localHint" : "generalHint")), /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box" }, /* @__PURE__ */ React.createElement("strong", null, t("coverage")), /* @__PURE__ */ React.createElement("span", null, t("coverageOff")), /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement(Button, { active: panel === "mask", "aria-expanded": panel === "mask", onClick: () => toggle("mask") }, t(panel === "mask" ? "maskClose" : "maskTitle"))), panel === "mask" && /* @__PURE__ */ React.createElement(MaskPanel, { t, close: () => open("") }), /* @__PURE__ */ React.createElement(SettingGuide, { t }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { active: panel === "example", "aria-expanded": panel === "example", onClick: () => toggle("example") }, t("tryDocs")), ["new", "batch", "diff", "transfer"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: k === panel, onClick: () => toggle(k) }, t(k))), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+        return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.6"), /* @__PURE__ */ React.createElement("b", null, t("notice")), onClose && /* @__PURE__ */ React.createElement(Button, { "data-pg-close": "", onClick: close, "aria-label": t("close") }, "×")), /* @__PURE__ */ React.createElement("p", null, t("boundary"), " ", space ? space.title || t("local") : t("noWorkspace")), /* @__PURE__ */ React.createElement("nav", { className: "pg-line" }, ["global", "local", "grants"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: tab === k, "aria-pressed": tab === k, disabled: !space && k !== "global", onClick: () => tab !== k && reset(k) }, t(k))), tab !== "grants" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement("small", { role: "status" }, dirty && t("dirty")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.past.length, onClick: () => step("undo") }, t("undo")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.future.length, onClick: () => step("redo") }, t("redo")), /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict, active: dirty, onClick: preview }, t(panel === "diff" ? "diff" : "save")))), otherEdits > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("pendingEditors"), " · ", otherEdits), saved.stale?.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("stale"), " · ", saved.stale.length), message && /* @__PURE__ */ React.createElement("div", { role: "status", className: "pg-box" }, t(message), " ", message === "conflict" && /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload"))), tab === "grants" ? !conflict && /* @__PURE__ */ React.createElement(Grants, { ...{ t, items, item, select, result, mock }, space: space.workspaceId, configure: () => reset("local") }) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t(local ? "localHint" : "generalHint")), /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box" }, /* @__PURE__ */ React.createElement("strong", null, t("coverage")), /* @__PURE__ */ React.createElement("span", null, t("coverageOff")), /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement(Button, { active: panel === "mask", "aria-expanded": panel === "mask", onClick: () => toggle("mask") }, t(panel === "mask" ? "maskClose" : "maskTitle"))), panel === "mask" && /* @__PURE__ */ React.createElement(MaskPanel, { t, close: () => open("") }), /* @__PURE__ */ React.createElement(SettingGuide, { t }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { active: panel === "example", "aria-expanded": panel === "example", onClick: () => toggle("example") }, t("tryDocs")), ["new", "batch", "diff", "transfer"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: k === panel, onClick: () => toggle(k) }, t(k))), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
           modify({ ...draft, rules: {} });
           open("diff");
         } }, t(local ? "resetLocal" : "reset"))), panel === "example" && /* @__PURE__ */ React.createElement(Example, { t, close: () => open("") }), panel === "new" && /* @__PURE__ */ React.createElement("form", { className: "pg-box pg-line", onSubmit: add }, /* @__PURE__ */ React.createElement("input", { name: "title", "aria-label": t("name"), placeholder: t("name"), maxLength: 48, required: true }), /* @__PURE__ */ React.createElement("select", { name: "kind", "aria-label": t("kind") }, ["document", "folder", "table"].map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, t(k)))), /* @__PURE__ */ React.createElement("input", { name: "path", "aria-label": t("path"), placeholder: t("path"), maxLength: 180 }), /* @__PURE__ */ React.createElement("button", { className: "pg-btn", type: "submit" }, t("new")), /* @__PURE__ */ React.createElement("small", null, t("localOnly"))), panel === "batch" && /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box" }, t("selected"), " ", selected.length, /* @__PURE__ */ React.createElement(Pick, { t, label: t("action"), options: actions, value: action, set: (v) => {
@@ -1503,8 +1592,8 @@
             modify(importDraft(text, draft, parent));
             edit("");
             open("diff");
-          } catch {
-            notify("invalid");
+          } catch (error) {
+            notify(error.message === "duplicateKey" ? "duplicateTemplate" : "invalid");
           }
         } }, t("import")))), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement("input", { value: search, "aria-label": t("search"), placeholder: t("search"), onChange: (e) => {
           find(e.target.value);

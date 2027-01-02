@@ -1,5 +1,6 @@
+import { parseInput, numberEdit } from './input.js'
 import { editHistory, revise, ruleSource, togglePurpose, noSendDemo, visibleSelection, loadWorkspace, actions, modes, choices, uses, fields, blank, resources, validate, equal, change, resolve, template, importDraft, workspace } from './policy.js'
-import { maskText, sampleView, lineSelection, remainingTime, execute, excerpts, outboundSample, decide, durations, sampleOf, issue, expire } from './simulate.js'
+import { maskText, numericText, sampleType, sampleView, lineSelection, remainingTime, execute, excerpts, outboundSample, decide, durations, sampleOf, issue, expire } from './simulate.js'
 import { workspaceSnapshot, workspaceRisks, rememberEditor, resumeEditor, expansions, decision, saveDraft } from './review.js'
 import { strings } from './strings.js'
 import css from './style.css' with { type: 'text' }
@@ -16,10 +17,10 @@ function load(key) {
   let target = globalKey
   try {
     const raw = localStorage.getItem(target)
-    const common = raw === null ? blank() : validate(JSON.parse(raw))
+    const common = raw === null ? blank() : validate(parseInput(raw))
     target = key
     const text = key === globalKey ? raw : localStorage.getItem(key)
-    const {draft,stale} = key === globalKey ? {draft:common} : loadWorkspace(text === null ? blank() : JSON.parse(text),common)
+    const {draft,stale} = key === globalKey ? {draft:common} : loadWorkspace(text === null ? blank() : parseInput(text),common)
     return {raw, common, text, draft, stale}
   } catch { return {failed:target} }
 }
@@ -44,17 +45,40 @@ window.__ModuleLoader__.load({
     function Button({children, active, ...props}) {
       return <button type="button" className={active ? "pg-btn pg-active" : "pg-btn"} {...props}>{children}</button>
     }
+    function NumberField({t,value,change}) {
+      // Preserve intermediate typing such as 1.0 and 1e- until blur.
+      const [typing,setTyping] = useState(null)
+      const text = typing && Object.is(typing.value,value) ? typing.text : numericText(value)
+      const invalid = typeof value !== "number"
+      return <>
+        <input type="text" aria-label={t("sampleValue")} aria-invalid={invalid}
+          placeholder={t("sampleValue")} value={text} maxLength={512} onBlur={() => setTyping(null)}
+          onChange={e => {
+            const text = e.target.value, next = numberEdit(text)
+            setTyping({text,value:next}); change(next)
+          }}/>
+        {invalid && <small role="status">{t("numberHint")}</small>}
+      </>
+    }
     function SampleFields({t, mock, setMock}) {
       let rows
       try {
-        rows = JSON.parse(mock)
-        if (!Array.isArray(rows) || rows.length > 32 || !rows.every(row => row && typeof row.name === "string" && ["MOCK","EMPTY","HIDDEN"].includes(row.view))) return null
-      } catch { return null }
+        rows = parseInput(mock)
+        if (!Array.isArray(rows) || rows.length > 32 || !rows.every(row => row && typeof row.name === "string" &&
+            (row.type === undefined || typeof row.type === "string") && ["MOCK","EMPTY","HIDDEN"].includes(row.view))) {
+          return <p role="alert">{t("badTableShape")}</p>
+        }
+      } catch (error) {
+        const reason = ["duplicateKey","lossyNumber"].includes(error.message) ? error.message : "badTableJson"
+        return <p role="alert">{t(reason)}</p>
+      }
+      const numberError = rows.some(row => row.view === "MOCK" && row.type === "number" && typeof row.value !== "number")
       const save = next => setMock(JSON.stringify(next,null,2))
       function editRow(i,changes) {
         save(rows.map((r,j) => i === j ? {...r,...changes} : r))
       }
       return <div className="pg-samples">
+        {!numberError && sampleOf({kind:"table"},{view:"MOCK"},mock) === null && <p role="alert">{t("mockError")}</p>}
         {rows.map((row,i) => {
           const type = row.type === "list" ? "array" : row.type || "text"
           const options = Array.isArray(row.options) ? row.options.filter(o => typeof o === "string") : []
@@ -63,14 +87,15 @@ window.__ModuleLoader__.load({
             <input value={row.name} aria-label={t("field")} placeholder={t("field")} maxLength={40} onChange={e => editRow(i,{name:e.target.value})}/>
             <Pick t={t} label={t("view")} options={["MOCK","EMPTY","HIDDEN"]} value={row.view} set={view => editRow(i,sampleView(row,view))}/>
             {row.view !== "HIDDEN" && <>
-              <Pick t={t} label={t("sampleKind")} options={["text","number","boolean","date","enum","array"]} value={type} set={k => editRow(i,{type:k==="array"?"list":k,value:k==="boolean"?false:k==="array"?[]:"",share:false})}/>
+              <Pick t={t} label={t("sampleKind")} options={["text","number","boolean","date","enum","array"]} value={type} set={k => editRow(i,sampleType(row,k))}/>
               {row.view === "MOCK" && (type === "boolean" ?
                 <Pick t={t} label={t("sampleValue")} options={["yes","no"]} empty={typeof row.value === "boolean" ? undefined : "—"} value={typeof row.value !== "boolean" ? "" : row.value ? "yes" : "no"} set={v => editRow(i,{value:v === undefined ? undefined : v === "yes"})}/> :
                 type === "enum" ? <>
                   <input aria-label={t("options")} placeholder={t("options")} value={options.join(",")} onChange={e => editRow(i,{options:e.target.value.split(","),value:undefined})}/>
                   <select aria-label={t("sampleValue")} value={value} onChange={e => editRow(i,{value:e.target.value})}><option value="">—</option>{options.map((o,j) => <option key={j} value={o}>{o}</option>)}</select>
                 </> : type === "array" ? <small>{t("listValue")}</small> :
-                <input aria-label={t("sampleValue")} type={type === "number" || type === "date" ? type : "text"} placeholder={t("sampleValue")} value={value} maxLength={512} onChange={e => editRow(i,{value:type === "number" && e.target.value !== "" ? Number(e.target.value) : e.target.value})}/>)}
+                type === "number" ? <NumberField t={t} value={row.value} change={value => editRow(i,{value})}/> :
+                <input aria-label={t("sampleValue")} type={type === "date" ? type : "text"} placeholder={t("sampleValue")} value={value} maxLength={512} onChange={e => editRow(i,{value:e.target.value})}/>)}
               <label><input type="checkbox" checked={row.share === true} onChange={e => editRow(i,{share:e.target.checked})}/>{t("share")}</label>
             </>}
             <Button onClick={() => save(rows.filter((_,j) => i!==j))}>{t("remove")}</Button>
@@ -111,7 +136,6 @@ window.__ModuleLoader__.load({
         {result.view === "MOCK" && <div className="pg-stack">{t("mock")}
           {item.kind === "table" ? <>
             <p>{t("tableHelp")}</p><SampleFields {...{t,mock,setMock}}/>
-            {sampleOf(item,result,mock) === null && <p role="alert">{t("mockError")}</p>}
             <details><summary>{t("raw")}</summary><textarea aria-label={t("raw")} rows={10} maxLength={8192} value={mock} onChange={e => setMock(e.target.value)}/></details>
           </> : <textarea aria-label={t("mock")} rows={2} maxLength={8192} value={mock} onChange={e => setMock(e.target.value)}/>}
         </div>}
@@ -432,7 +456,7 @@ window.__ModuleLoader__.load({
       }
       const toggle = k => open(panel === k ? "" : k)
       return <>
-        <div className="pg-line pg-head"><strong>{t("title")}</strong><small>0.0.5</small><b>{t("notice")}</b>
+        <div className="pg-line pg-head"><strong>{t("title")}</strong><small>0.0.6</small><b>{t("notice")}</b>
           {onClose && <Button data-pg-close="" onClick={close} aria-label={t("close")}>×</Button>}</div>
         <p>{t("boundary")} {space ? space.title || t("local") : t("noWorkspace")}</p>
         <nav className="pg-line">{["global","local","grants"].map(k => <Button key={k} active={tab === k} aria-pressed={tab===k} disabled={!space && k!=="global"} onClick={() => tab !== k && reset(k)}>{t(k)}</Button>)}
@@ -493,7 +517,7 @@ window.__ModuleLoader__.load({
               const output = template(draft)
               if (!text || text === output || window.confirm(t("replaceTemplate"))) edit(output)
             }}>{t("export")}</Button>
-            <Button onClick={() => {try {modify(importDraft(text,draft,parent));edit("");open("diff")} catch {notify("invalid")}}}>{t("import")}</Button></div></div>}
+            <Button onClick={() => {try {modify(importDraft(text,draft,parent));edit("");open("diff")} catch (error) {notify(error.message === "duplicateKey" ? "duplicateTemplate" : "invalid")}}}>{t("import")}</Button></div></div>}
           <div className="pg-line"><input value={search} aria-label={t("search")} placeholder={t("search")} onChange={e => {find(e.target.value);check([])}}/>
             <Pick t={t} label={t("all")} value={category} set={v => {filter(v);check([])}} options={["all","file","sys","device","app","net","out","custom"]}/>
             <Pick t={t} label={t("source")} value={source} set={v => {scope(v);check([])}} options={["check","defaults","global",...(local?["local"]:[])]}/>

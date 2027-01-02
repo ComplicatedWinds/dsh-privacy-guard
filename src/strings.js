@@ -176,7 +176,7 @@ export const strings = {
     "yes": "是",
     "no": "否",
     "raw": "高级 JSON 编辑",
-    "mockError": "请检查字段名、类型和示例值。超出安全整数范围的编号请用文本填写。",
+    "mockError": "请检查字段名、类型和示例值。至少需要一个可见字段。",
     "previewSize": "字节",
     "sampleKind": "测试字段类型",
     "array": "字符串列表",
@@ -307,7 +307,14 @@ export const strings = {
     "maskNoMatch": "没有找到完全匹配的内容，未展示原文。请核对大小写。",
     "maskLimit": "替换结果过长，请分段处理。",
     "maskDone": "已替换次数",
-    "maskReview": "仅替换了指定文字，其他内容保持原样。使用前请核对结果。"
+    "maskReview": "仅替换了指定文字，其他内容保持原样。使用前请核对结果。",
+    "maskVariant": "结果中仍有与查找原文相似的文字，可能包含零宽字符或全角字符。未展示结果，请检查原文和替换值。",
+    "duplicateKey": "同一对象内有重复的 JSON 属性。请在「高级 JSON 编辑」中为每个属性只保留一个值。",
+    "duplicateTemplate": "模板中有重复的 JSON 属性，请核对并删除重复项后重新导入。",
+    "lossyNumber": "数字超出安全范围或转换后会改变数值。请在「高级 JSON 编辑」中改用文本类型，并给原值加上双引号。",
+    "numberHint": "请输入完整数字，或将类型改为「文本」保留输入。改为文本后需重新勾选分享。",
+    "badTableJson": "请在「高级 JSON 编辑」中修正 JSON 格式。",
+    "badTableShape": "请在「高级 JSON 编辑」中检查数组格式、字段名和可见内容，最多可填 32 个字段。"
   },
   "en": {
     "all": "All categories",
@@ -486,7 +493,7 @@ export const strings = {
     "yes": "Yes",
     "no": "No",
     "raw": "Edit JSON",
-    "mockError": "Check field names, types and sample values. Use text for identifiers beyond the safe integer range.",
+    "mockError": "Check field names, types and values. At least one visible field is required.",
     "previewSize": "bytes",
     "sampleKind": "Sample field type",
     "array": "String list",
@@ -617,6 +624,13 @@ export const strings = {
     "maskNoMatch": "No exact match. Check capitalization. Input is not repeated here.",
     "maskLimit": "Result too long. Process smaller sections.",
     "maskDone": "Replacements",
-    "maskReview": "Only the specified text was replaced. Check the result before using it."
+    "maskReview": "Only the specified text was replaced. Check the result before using it.",
+    "maskVariant": "A match remains after checking invisible characters and compatibility forms. Output withheld. Check the input and replacement.",
+    "duplicateKey": "Duplicate JSON key. Open “Edit JSON” and keep one value per key in each object.",
+    "duplicateTemplate": "Duplicate JSON key in the template. Remove the duplicate and import again.",
+    "lossyNumber": "An unsafe or rounded number was found. In “Edit JSON”, set its type to text and quote the original value.",
+    "numberHint": "Enter a valid number or switch to Text to keep the input. Select sharing again after switching.",
+    "badTableJson": "Correct the JSON syntax in “Edit JSON”.",
+    "badTableShape": "In “Edit JSON”, check the array, field names and views. Use up to 32 fields."
   }
 }

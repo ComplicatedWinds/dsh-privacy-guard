@@ -1,9 +1,13 @@
+import { parseInput } from './input.js'
 import { actions, noSendDemo, uses } from './policy.js'
 
 // Unicode line breaks from copied documents must not join two independent selections.
 const breaks = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/
-const visible = text => typeof text === 'string' && /[^\p{White_Space}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(text)
+const visible = text => typeof text === 'string' && /[^\u2800\p{M}\p{White_Space}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(text)
 const unsafeControls = /[\u0000-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+
+// Match literally. Only the post-check folds compatibility forms and invisible separators.
+const comparable = text => text.replace(/[\u2800\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').normalize('NFKC')
 
 // A separate manual operation. Never place its input in policy state, history or grants.
 export function maskText(input, target, alias) {
@@ -18,13 +22,14 @@ export function maskText(input, target, alias) {
   if (input.length + count * (alias.length - target.length) > 65536) return {status:'maskLimit'}
   const output = parts.join(alias)
   if (output.includes(target)) return {status:'maskConflict'}
+  if (comparable(output).includes(comparable(target))) return {status:'maskVariant'}
   return {status:'maskDone',count,output}
 }
 
 function assert(ok) { if (!ok) throw new Error('invalidSample') }
 export function tableSample(text, outbound) {
   assert(typeof text === 'string' && text.length <= 32768)
-  const rows = JSON.parse(text)
+  const rows = parseInput(text)
   assert(Array.isArray(rows) && rows.length && rows.length <= 32)
   const out = Object.create(null), names = new Set()
   for (const row of rows) {
@@ -70,6 +75,18 @@ export function sampleOf(item, rule, mock, outbound = false) {
     } catch { return null }
   }
   return {REAL:'[example]',LOCKED:'[example]',MINIMAL:'[summary]',ISOLATED:'[sandbox]'}[rule.view] ?? null
+}
+
+// Never coerce untrusted objects from the advanced editor into a form value.
+export function numericText(value) {
+  return typeof value === 'number' || typeof value === 'string' ? String(value) : ''
+}
+
+export function sampleType(row, kind) {
+  const type = kind === 'array' ? 'list' : kind
+  let value = type === 'boolean' ? false : type === 'list' ? [] : ''
+  if (row.view === 'MOCK' && row.type === 'number' && type === 'text') value = numericText(row.value)
+  return {type,value,share:false}
 }
 
 export function sampleView(row, view) {

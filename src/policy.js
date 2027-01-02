@@ -1,3 +1,4 @@
+import { parseInput } from './input.js'
 export const actions = ['list', 'read', 'write', 'send']
 export const modes = ['REAL','LOCKED','MOCK','EMPTY','HIDDEN','MINIMAL','ISOLATED']
 export const choices = ['deny','ask','allow']
@@ -110,7 +111,7 @@ export function template(layer) {
 }
 export function importDraft(text, layer, parent = blank()) {
   check(text.length <= 65536)
-  const incoming = validate(JSON.parse(text))
+  const incoming = validate(parseInput(text))
   check(!incoming.custom.length)
   let next = layer
   for (const [id, rule] of Object.entries(incoming.rules)) {
