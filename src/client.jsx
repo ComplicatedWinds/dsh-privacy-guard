@@ -1,5 +1,6 @@
+import { registerEntries, registerReview, renderReview, reviewPrefix, workspaceTitle } from './compat.js'
 import { parseInput, numberEdit } from './input.js'
-import { editHistory, revise, ruleSource, togglePurpose, noSendDemo, visibleSelection, loadWorkspace, actions, modes, choices, uses, fields, blank, resources, validate, equal, change, resolve, template, importDraft, workspace } from './policy.js'
+import { editHistory, revise, ruleSource, togglePurpose, noSendDemo, visibleSelection, loadWorkspace, actions, modes, choices, uses, fields, blank, resources, validate, equal, change, resolve, template, importDraft, sessionScope } from './policy.js'
 import { maskText, numericText, sampleType, sampleView, lineSelection, remainingTime, execute, excerpts, outboundSample, decide, durations, sampleOf, issue, expire } from './simulate.js'
 import { workspaceSnapshot, workspaceRisks, rememberEditor, resumeEditor, expansions, decision, saveDraft } from './review.js'
 import { strings } from './strings.js'
@@ -290,7 +291,7 @@ window.__ModuleLoader__.load({
     const reviewSlot = "privacy-guard.review"
     function ScopedReview({sessionId, expectedSession, request, backup, renderFactorySlot}) {
       if (!sessionId || sessionId !== expectedSession) return backup
-      return renderFactorySlot("conversation.approval.card", request, {fallback:backup})
+      return renderReview(renderFactorySlot,"conversation.approval.card",request,backup)
     }
     let sequence = 0
     function Review({t, session, renderFactorySlot, subject, local, allow, reject}) {
@@ -315,8 +316,8 @@ window.__ModuleLoader__.load({
         <div className="pg-line"><Button onClick={request.onReject}>{t("riskReject")}</Button>
           <Button active onClick={request.onAllow}>{request.allowLabel}</Button></div>
       </div>
-      return session && renderFactorySlot
-        ? renderFactorySlot(reviewSlot,{expectedSession:session,request,backup},{fallback:backup})
+      return session
+        ? renderReview(renderFactorySlot,reviewSlot,{expectedSession:session,request,backup},backup)
         : backup
     }
     function Center({t, space, onClose, session, renderFactorySlot, editors, scopeKey, spaces}) {
@@ -402,8 +403,7 @@ window.__ModuleLoader__.load({
       })
       if (saved.stale?.length) changes.unshift(t("stale"), ...saved.stale)
       const riskLines = changes => changes.map(({item:x,field,from,to,workspaceId}) => {
-        const workspace = workspaceId === undefined ? null : spaces?.find(s => s.workspaceId === workspaceId)
-        const prefix = workspaceId === undefined ? "" : (workspace?.title ? workspace.title + " (" + workspaceId + ")" : workspaceId || t("local")) + " · "
+        const prefix = reviewPrefix(spaces,workspaceId,t("local"))
         if (field === "unreadable") return prefix + t("unreadable")
         const label = nameOf(x,t) + (x.path ? " (" + x.path + ")" : "")
         const detail = field === "overrideLost" ? t("overrideLost") : field === "remove" ? t("riskRemoval")
@@ -456,9 +456,9 @@ window.__ModuleLoader__.load({
       }
       const toggle = k => open(panel === k ? "" : k)
       return <>
-        <div className="pg-line pg-head"><strong>{t("title")}</strong><small>0.0.6</small><b>{t("notice")}</b>
+        <div className="pg-line pg-head"><strong>{t("title")}</strong><small>0.0.7</small><b>{t("notice")}</b>
           {onClose && <Button data-pg-close="" onClick={close} aria-label={t("close")}>×</Button>}</div>
-        <p>{t("boundary")} {space ? space.title || t("local") : t("noWorkspace")}</p>
+        <p>{t("boundary")} {space ? workspaceTitle(space) || space.workspaceId : t("noWorkspace")}</p>
         <nav className="pg-line">{["global","local","grants"].map(k => <Button key={k} active={tab === k} aria-pressed={tab===k} disabled={!space && k!=="global"} onClick={() => tab !== k && reset(k)}>{t(k)}</Button>)}
           {tab !== "grants" && <><span className="pg-grow"/><small role="status">{dirty && t("dirty")}</small>
           <Button disabled={!history.past.length} onClick={() => step("undo")}>{t("undo")}</Button>
@@ -502,7 +502,7 @@ window.__ModuleLoader__.load({
               {direct.length > 0 && <pre tabIndex={0}>{direct.join("\n")}</pre>}
               {indirect.length > 0 && <><strong>{t("workspaceImpact")}</strong><pre tabIndex={0}>{indirect.join("\n")}</pre></>}
               {!conflict && !impact?.failed && <Review key={revision} {...{t,session,renderFactorySlot,local}}
-                subject={local ? t("local") + " · " + (space.title || space.workspaceId) : t("global")}
+                subject={local ? t("local") + " · " + (workspaceTitle(space) || space.workspaceId) : t("global")}
                 allow={commit} reject={() => {open("");notify("riskDenied")}}/>}
             </div>}
             <div className="pg-line">
@@ -510,7 +510,7 @@ window.__ModuleLoader__.load({
               <Button onClick={() => reset()}>{t("reload")}</Button>
             </div></section>}
           {panel === "transfer" && <div className="pg-box">
-            <strong>{t("importTarget")} · {local ? t("local") + " · " + (space.title || space.workspaceId) : t("global")}</strong>
+            <strong>{t("importTarget")} · {local ? t("local") + " · " + (workspaceTitle(space) || space.workspaceId) : t("global")}</strong>
             <p>{t("transferHelp")}</p>
             <textarea rows={5} value={text} aria-label={t("copy")} placeholder={t("copy")} maxLength={65536} onChange={e => edit(e.target.value)}/>
             <div className="pg-line"><Button onClick={() => {
@@ -546,17 +546,16 @@ window.__ModuleLoader__.load({
       const sessions = ctx.sessions.list, spaces = ctx.workspaces.list
       const watchSession = fn => sessions.subscribe(fn)
       const watchSpaces = fn => spaces.subscribe(fn)
-      ctx.slots.registerFactory({name:reviewSlot,scope:"session-maybe"},ScopedReview)
+      const hasReview = registerReview(ctx.slots,reviewSlot,ScopedReview)
       function Settings({t,onClose,renderFactorySlot}) {
         const editors = useRef(new Map()).current
         const list = useSyncExternalStore(watchSession,() => sessions.getSnapshot())
         const groups = useSyncExternalStore(watchSpaces,() => spaces.getSnapshot())
-        const space = workspace(list,groups)
-        const active = Object.values(list?.byId || {}).filter(s => s.retainedBy?.mainView > 0)
-        const session = active.length === 1 ? active[0].id : undefined
+        const {session,space} = sessionScope(list,groups)
         const scopeKey = JSON.stringify([session,space?.workspaceId])
         return <div className="pg-root"><style>{css}</style>
-          <Center key={scopeKey} {...{t,space,onClose,session,renderFactorySlot,scopeKey,editors}} spaces={groups?.items}/></div>
+          <Center key={scopeKey} {...{t,space,onClose,session,scopeKey,editors}}
+            renderFactorySlot={hasReview ? renderFactorySlot : undefined} spaces={Array.isArray(groups?.items) ? groups.items : []}/></div>
       }
       function Launcher({t,renderFactorySlot}) {
         const dialog = useRef(null)
@@ -575,11 +574,7 @@ window.__ModuleLoader__.load({
           </dialog>
         </>
       }
-      const config = "plugins.bundle.config"
-      ctx.slots.inject(config,() => ctx.slots.register({name:config,key:id,locale:id},Settings))
-      const add = name => ctx.slots.register({name,id,locale:id,order:21},Launcher)
-      ctx.slots.inject("sidebar.footer.action",() => add("sidebar.footer.action"))
-      ctx.slots.inject("settings.action",() => ctx.slots.spec("sidebar.footer.action") ? [] : add("settings.action"))
+      registerEntries(ctx.slots,id,Settings,Launcher)
     }
     return {inject:["slots","sessions","workspaces","locale"],apply}
   },

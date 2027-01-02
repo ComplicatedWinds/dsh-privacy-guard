@@ -1,4 +1,49 @@
 (() => {
+  // src/compat.js
+  function activeSession(list) {
+    if (!list?.byId || list.phase !== void 0 && list.phase !== "ready") return null;
+    const entries = list.byId;
+    let retained = false, active = null;
+    for (const [id3, row] of Object.entries(entries)) {
+      if (!id3 || row?.id !== id3) return null;
+      if (!Object.hasOwn(row, "retainedBy")) continue;
+      retained = true;
+      const count = row.retainedBy?.mainView ?? 0;
+      if (!Number.isSafeInteger(count) || count < 0) return null;
+      if (!count) continue;
+      if (active) return null;
+      active = row;
+    }
+    if (retained) return active;
+    const id2 = list.current;
+    return typeof id2 === "string" && Object.hasOwn(entries, id2) ? entries[id2] : null;
+  }
+  function registerEntries(slots, id2, Settings, Launcher) {
+    const config = "plugins.bundle.config", sidebar = "sidebar.footer.action";
+    slots.inject(config, () => slots.register({ name: config, key: id2, locale: id2 }, Settings));
+    const add = (name) => slots.register({ name, id: id2, locale: id2, order: 21 }, Launcher);
+    slots.inject(sidebar, () => add(sidebar));
+    slots.inject("settings.action", () => slots.spec?.(sidebar) ? [] : add("settings.action"));
+  }
+  function registerReview(slots, name, component) {
+    if (typeof slots.registerFactory !== "function") return false;
+    slots.registerFactory({ name, scope: "session-maybe" }, component);
+    return true;
+  }
+  function renderReview(render, name, props, backup) {
+    if (typeof render !== "function") return backup;
+    return render(name, props, { fallback: backup }) ?? backup;
+  }
+  function workspaceTitle(space) {
+    return typeof space?.title === "string" ? space.title.trim() : "";
+  }
+  function reviewPrefix(spaces, id2, fallback) {
+    if (id2 === void 0) return "";
+    const row = Array.isArray(spaces) ? spaces.find((space) => space?.workspaceId === id2) : null;
+    const title = workspaceTitle(row);
+    return (title ? `${title} (${id2})` : id2 || fallback) + " · ";
+  }
+
   // src/input.js
   function decimal(text) {
     const [coefficient, exponent = "0"] = text.toLowerCase().split("e");
@@ -159,20 +204,26 @@
     }
     return validate(next, parent);
   }
-  function workspace(sessions, spaces) {
-    if (spaces?.phase !== "ready") return null;
-    const entries = sessions?.byId || {};
-    const active = Object.values(entries).filter((row) => row.retainedBy?.mainView > 0);
-    if (active.length !== 1) return null;
-    let [s] = active;
+  function sessionScope(sessions, spaces) {
+    const active = activeSession(sessions);
+    return { session: active?.id, space: active ? owner(active, sessions.byId, spaces) : null };
+  }
+  function owner(s, entries, spaces) {
+    if (spaces?.phase !== "ready" || !Array.isArray(spaces.items)) return null;
     const seen = /* @__PURE__ */ new Set();
     while (["subagent", "side"].includes(s.origin)) {
-      if (seen.has(s.id) || !Object.hasOwn(entries, s.parentId)) return null;
+      if (seen.has(s.id) || typeof s.parentId !== "string" || !Object.hasOwn(entries, s.parentId)) return null;
       seen.add(s.id);
       s = entries[s.parentId];
     }
-    const matches = spaces.items.filter((row) => row.sessionIds.includes(s.id));
-    return matches.length === 1 && matches[0].workspaceId ? matches[0] : null;
+    let match = null;
+    for (const row of spaces.items) {
+      if (!Array.isArray(row?.sessionIds)) return null;
+      if (!row.sessionIds.includes(s.id)) continue;
+      if (match || typeof row.workspaceId !== "string" || !row.workspaceId) return null;
+      match = row;
+    }
+    return match;
   }
   function loadWorkspace(layer, parent) {
     check(record(layer) && Array.isArray(layer.custom) && record(layer.rules));
@@ -1115,7 +1166,7 @@
   };
 
   // src/style.css
-  var style_default = ".pg-dialog,.pg-root {color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-module-platform,Canvas);text-align:start;font:normal 13px/1.55 system-ui,sans-serif;white-space:normal}\n.pg-dialog{width:min(1160px,95vw);max-height:90dvh;margin:auto;padding:0;border:1px solid var(--dsw-alias-border-l3);border-radius:18px;overflow:auto}\n.pg-dialog::backdrop{background:color-mix(in srgb,CanvasText 24%,transparent)}\n.pg-root{--edge:var(--dsw-alias-border-l3);--brand:var(--dsw-alias-brand-primary);--soft:var(--dsw-alias-interactive-bg-hover);container-type:inline-size;min-width:0;padding:16px;border-radius:14px}\n.pg-root *{box-sizing:border-box}.pg-root strong{font-weight:650}.pg-root p,.pg-root small,.pg-root th{color:var(--dsw-alias-label-secondary);font-size:12px}.pg-root p{margin:6px 0 12px}\n.pg-root .pg-line,.pg-root label{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.pg-root .pg-line{margin:9px 0}.pg-root .pg-head{margin-top:0;gap:12px}.pg-head strong{font-size:18px}.pg-head b,.pg-root td[data-state=allow]{color:var(--brand)}.pg-head button{margin-inline-start:auto;font-size:18px}.pg-grow{flex:1}\n.pg-root input:not([type=checkbox]),.pg-root select,.pg-root textarea,.pg-root .pg-btn{font:inherit;color:inherit;min-height:32px;background:transparent;border:1px solid var(--edge);border-radius:8px;padding:4px 9px;max-width:100%}\n.pg-root input[type=checkbox]{accent-color:var(--brand);width:15px;height:15px;margin:0}.pg-root select option{background:var(--dsw-alias-bg-module-platform,Canvas)}.pg-root .pg-btn,.pg-root select,.pg-root tr{cursor:pointer}.pg-root :disabled{opacity:.52;cursor:default}\n.pg-root .pg-btn:hover:not(:disabled),.pg-root tbody tr:hover,.pg-root tr[data-selected=true]{background:var(--soft)}.pg-root button.pg-active:not(:disabled){background:var(--brand);border-color:var(--brand);color:var(--dsw-alias-label-primary-foreground)}.pg-root :focus-visible{outline:2px solid var(--brand);outline-offset:1px}\n.pg-root .pg-review{border-inline-start:3px solid var(--brand);padding-inline-start:12px;margin-block:12px;min-width:0}\n.pg-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(335px,34%);gap:14px}.pg-scroll,.pg-root aside,.pg-root .pg-box{border:1px solid var(--edge);border-radius:12px;min-width:0}.pg-root aside,.pg-root .pg-box{padding:12px;overflow-wrap:anywhere}.pg-scroll{overflow:auto;max-height:54vh}\n.pg-root table{border-collapse:separate;border-spacing:0;width:100%;font:inherit}.pg-root td,.pg-root th{border-bottom:1px solid var(--edge);text-align:start;padding:8px 7px;white-space:nowrap}.pg-root th{position:sticky;top:0;background:var(--dsw-alias-bg-module-platform,Canvas);z-index:1}.pg-root td label{display:inline-flex;vertical-align:middle}.pg-root button.pg-name{border:0;min-height:26px;text-align:start;max-width:200px;white-space:normal;overflow-wrap:anywhere}.pg-root tr[data-selected=true] .pg-name{font-weight:650;color:var(--brand)}\n.pg-root .pg-guide{padding:0 12px}.pg-guide summary{font-weight:600;color:var(--brand)}.pg-guide dl{margin:6px 0 12px}.pg-guide dl>div{display:grid;grid-template-columns:minmax(78px,22%) 1fr;gap:8px;padding:4px 0}.pg-guide dd{margin:0;color:var(--dsw-alias-label-secondary)}\n.pg-root td[data-state=unset],.pg-root .pg-columns{color:var(--dsw-alias-label-secondary);font-size:12px}.pg-root .pg-columns span:last-child{text-align:end}\n.pg-root .pg-setting{border-top:1px solid var(--edge);padding:7px 0}.pg-setting small{display:block;margin-top:3px}.pg-root .pg-rule{display:grid;align-items:center;grid-template-columns:1fr minmax(105px,2.3fr) 1fr;gap:5px}.pg-root .pg-rule select{min-width:0;width:100%}.pg-rule b{text-align:end;font-size:12px}.pg-root fieldset{margin:10px 0;border:1px solid var(--edge);border-radius:9px;display:flex;flex-wrap:wrap;gap:9px;min-width:0}.pg-root legend{padding:0 4px}.pg-root textarea{display:block;width:100%;resize:vertical}.pg-root pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:var(--soft);border-radius:8px;padding:9px;margin:7px 0}\n@container (max-width:890px){.pg-layout{grid-template-columns:minmax(0,1fr)}.pg-scroll{max-height:29vh}.pg-root .pg-head strong{font-size:16px}}\n.pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}\n.pg-root .pg-example{margin-block:10px;border-inline-start:3px solid var(--brand)}\n.pg-root .pg-excerpts>div{flex:1 0 100%;min-width:0;max-height:22vh;overflow:auto}\n.pg-root .pg-excerpts .pg-range{flex:1 1 100%;min-width:0;flex-wrap:wrap;cursor:text}\n.pg-root .pg-range textarea{flex:1 1 160px;min-width:0}\n.pg-root .pg-excerpts label{align-items:baseline;flex-wrap:nowrap;padding:4px;cursor:pointer}\n.pg-root .pg-excerpts label:hover{background:var(--soft)}.pg-root .pg-excerpts input{flex-shrink:0}\n.pg-root .pg-excerpts span{white-space:pre-wrap;overflow-wrap:anywhere}.pg-grants select{max-width:100%}\n.pg-root .pg-mask-fields label{flex:1 1 220px;min-width:0}\n";
+  var style_default = ".pg-dialog,.pg-root {color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-module-platform,Canvas);text-align:start;font:normal 13px/1.55 system-ui,sans-serif;white-space:normal}\n.pg-dialog{width:min(1160px,95vw);max-height:90dvh;margin:auto;padding:0;border:1px solid var(--dsw-alias-border-l3,GrayText);border-radius:18px;overflow:auto}\n.pg-dialog::backdrop{background:color-mix(in srgb,CanvasText 24%,transparent)}\n.pg-root{--edge:var(--dsw-alias-border-l3,GrayText);--brand:var(--dsw-alias-brand-primary,Highlight);--soft:var(--dsw-alias-interactive-bg-hover,ButtonFace);container-type:inline-size;min-width:0;padding:16px;border-radius:14px}\n.pg-root *{box-sizing:border-box}.pg-root strong{font-weight:650}.pg-root p,.pg-root small,.pg-root th{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}.pg-root p{margin:6px 0 12px}\n.pg-root .pg-line,.pg-root label{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.pg-root .pg-line{margin:9px 0}.pg-root .pg-head{margin-top:0;gap:12px}.pg-head strong{font-size:18px}.pg-head b,.pg-root td[data-state=allow]{color:var(--brand)}.pg-head button{margin-inline-start:auto;font-size:18px}.pg-grow{flex:1}\n.pg-root input:not([type=checkbox]),.pg-root select,.pg-root textarea,.pg-root .pg-btn{font:inherit;color:inherit;min-height:32px;background:transparent;border:1px solid var(--edge);border-radius:8px;padding:4px 9px;max-width:100%}\n.pg-root input[type=checkbox]{accent-color:var(--brand);width:15px;height:15px;margin:0}.pg-root select option{background:var(--dsw-alias-bg-module-platform,Canvas)}.pg-root .pg-btn,.pg-root select,.pg-root tr{cursor:pointer}.pg-root :disabled{opacity:.52;cursor:default}\n.pg-root .pg-btn:hover:not(:disabled),.pg-root tbody tr:hover,.pg-root tr[data-selected=true]{background:var(--soft)}.pg-root button.pg-active:not(:disabled){background:var(--brand);border-color:var(--brand);color:var(--dsw-alias-label-primary-foreground,HighlightText)}.pg-root :focus-visible{outline:2px solid var(--brand);outline-offset:1px}\n.pg-root .pg-review{border-inline-start:3px solid var(--brand);padding-inline-start:12px;margin-block:12px;min-width:0}\n.pg-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(335px,34%);gap:14px}.pg-scroll,.pg-root aside,.pg-root .pg-box{border:1px solid var(--edge);border-radius:12px;min-width:0}.pg-root aside,.pg-root .pg-box{padding:12px;overflow-wrap:anywhere}.pg-scroll{overflow:auto;max-height:54vh}\n.pg-root table{border-collapse:separate;border-spacing:0;width:100%;font:inherit}.pg-root td,.pg-root th{border-bottom:1px solid var(--edge);text-align:start;padding:8px 7px;white-space:nowrap}.pg-root th{position:sticky;top:0;background:var(--dsw-alias-bg-module-platform,Canvas);z-index:1}.pg-root td label{display:inline-flex;vertical-align:middle}.pg-root button.pg-name{border:0;min-height:26px;text-align:start;max-width:200px;white-space:normal;overflow-wrap:anywhere}.pg-root tr[data-selected=true] .pg-name{font-weight:650;color:var(--brand)}\n.pg-root .pg-guide{padding:0 12px}.pg-guide summary{font-weight:600;color:var(--brand)}.pg-guide dl{margin:6px 0 12px}.pg-guide dl>div{display:grid;grid-template-columns:minmax(78px,22%) 1fr;gap:8px;padding:4px 0}.pg-guide dd{margin:0;color:var(--dsw-alias-label-secondary,CanvasText)}\n.pg-root td[data-state=unset],.pg-root .pg-columns{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}.pg-root .pg-columns span:last-child{text-align:end}\n.pg-root .pg-setting{border-top:1px solid var(--edge);padding:7px 0}.pg-setting small{display:block;margin-top:3px}.pg-root .pg-rule{display:grid;align-items:center;grid-template-columns:1fr minmax(105px,2.3fr) 1fr;gap:5px}.pg-root .pg-rule select{min-width:0;width:100%}.pg-rule b{text-align:end;font-size:12px}.pg-root fieldset{margin:10px 0;border:1px solid var(--edge);border-radius:9px;display:flex;flex-wrap:wrap;gap:9px;min-width:0}.pg-root legend{padding:0 4px}.pg-root textarea{display:block;width:100%;resize:vertical}.pg-root pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:var(--soft);border-radius:8px;padding:9px;margin:7px 0}\n@container (max-width:890px){.pg-layout{grid-template-columns:minmax(0,1fr)}.pg-scroll{max-height:29vh}.pg-root .pg-head strong{font-size:16px}}\n.pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}\n.pg-root .pg-example{margin-block:10px;border-inline-start:3px solid var(--brand)}\n.pg-root .pg-excerpts>div{flex:1 0 100%;min-width:0;max-height:22vh;overflow:auto}\n.pg-root .pg-excerpts .pg-range{flex:1 1 100%;min-width:0;flex-wrap:wrap;cursor:text}\n.pg-root .pg-range textarea{flex:1 1 160px;min-width:0}\n.pg-root .pg-excerpts label{align-items:baseline;flex-wrap:nowrap;padding:4px;cursor:pointer}\n.pg-root .pg-excerpts label:hover{background:var(--soft)}.pg-root .pg-excerpts input{flex-shrink:0}\n.pg-root .pg-excerpts span{white-space:pre-wrap;overflow-wrap:anywhere}.pg-grants select{max-width:100%}\n.pg-root .pg-mask-fields label{flex:1 1 220px;min-width:0}\n";
 
   // src/client.jsx
   var id = "dsh-privacy-guard";
@@ -1358,7 +1409,7 @@
       const reviewSlot = "privacy-guard.review";
       function ScopedReview({ sessionId, expectedSession, request, backup, renderFactorySlot }) {
         if (!sessionId || sessionId !== expectedSession) return backup;
-        return renderFactorySlot("conversation.approval.card", request, { fallback: backup });
+        return renderReview(renderFactorySlot, "conversation.approval.card", request, backup);
       }
       let sequence = 0;
       function Review({ t, session, renderFactorySlot, subject, local, allow, reject }) {
@@ -1380,7 +1431,7 @@
           onReject: async () => current.current?.onReject()
         };
         const backup = /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("strong", null, subject), " · ", /* @__PURE__ */ React.createElement("small", null, t("riskFallback")), /* @__PURE__ */ React.createElement("p", null, request.title, " ", request.description), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: request.onReject }, t("riskReject")), /* @__PURE__ */ React.createElement(Button, { active: true, onClick: request.onAllow }, request.allowLabel)));
-        return session && renderFactorySlot ? renderFactorySlot(reviewSlot, { expectedSession: session, request, backup }, { fallback: backup }) : backup;
+        return session ? renderReview(renderFactorySlot, reviewSlot, { expectedSession: session, request, backup }, backup) : backup;
       }
       function Center({ t, space, onClose, session, renderFactorySlot, editors, scopeKey, spaces }) {
         const diff = useRef(null);
@@ -1481,8 +1532,7 @@
         });
         if (saved.stale?.length) changes.unshift(t("stale"), ...saved.stale);
         const riskLines = (changes2) => changes2.map(({ item: x, field, from: from2, to, workspaceId }) => {
-          const workspace2 = workspaceId === void 0 ? null : spaces?.find((s) => s.workspaceId === workspaceId);
-          const prefix = workspaceId === void 0 ? "" : (workspace2?.title ? workspace2.title + " (" + workspaceId + ")" : workspaceId || t("local")) + " · ";
+          const prefix = reviewPrefix(spaces, workspaceId, t("local"));
           if (field === "unreadable") return prefix + t("unreadable");
           const label = nameOf(x, t) + (x.path ? " (" + x.path + ")" : "");
           const detail = field === "overrideLost" ? t("overrideLost") : field === "remove" ? t("riskRemoval") : field === "hard" ? t("riskHard") : t(field) + "   " + format(from2, t) + " → " + format(to, t);
@@ -1559,7 +1609,7 @@
           }
         }
         const toggle = (k) => open(panel === k ? "" : k);
-        return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.6"), /* @__PURE__ */ React.createElement("b", null, t("notice")), onClose && /* @__PURE__ */ React.createElement(Button, { "data-pg-close": "", onClick: close, "aria-label": t("close") }, "×")), /* @__PURE__ */ React.createElement("p", null, t("boundary"), " ", space ? space.title || t("local") : t("noWorkspace")), /* @__PURE__ */ React.createElement("nav", { className: "pg-line" }, ["global", "local", "grants"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: tab === k, "aria-pressed": tab === k, disabled: !space && k !== "global", onClick: () => tab !== k && reset(k) }, t(k))), tab !== "grants" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement("small", { role: "status" }, dirty && t("dirty")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.past.length, onClick: () => step("undo") }, t("undo")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.future.length, onClick: () => step("redo") }, t("redo")), /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict, active: dirty, onClick: preview }, t(panel === "diff" ? "diff" : "save")))), otherEdits > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("pendingEditors"), " · ", otherEdits), saved.stale?.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("stale"), " · ", saved.stale.length), message && /* @__PURE__ */ React.createElement("div", { role: "status", className: "pg-box" }, t(message), " ", message === "conflict" && /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload"))), tab === "grants" ? !conflict && /* @__PURE__ */ React.createElement(Grants, { ...{ t, items, item, select, result, mock }, space: space.workspaceId, configure: () => reset("local") }) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t(local ? "localHint" : "generalHint")), /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box" }, /* @__PURE__ */ React.createElement("strong", null, t("coverage")), /* @__PURE__ */ React.createElement("span", null, t("coverageOff")), /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement(Button, { active: panel === "mask", "aria-expanded": panel === "mask", onClick: () => toggle("mask") }, t(panel === "mask" ? "maskClose" : "maskTitle"))), panel === "mask" && /* @__PURE__ */ React.createElement(MaskPanel, { t, close: () => open("") }), /* @__PURE__ */ React.createElement(SettingGuide, { t }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { active: panel === "example", "aria-expanded": panel === "example", onClick: () => toggle("example") }, t("tryDocs")), ["new", "batch", "diff", "transfer"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: k === panel, onClick: () => toggle(k) }, t(k))), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+        return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.7"), /* @__PURE__ */ React.createElement("b", null, t("notice")), onClose && /* @__PURE__ */ React.createElement(Button, { "data-pg-close": "", onClick: close, "aria-label": t("close") }, "×")), /* @__PURE__ */ React.createElement("p", null, t("boundary"), " ", space ? workspaceTitle(space) || space.workspaceId : t("noWorkspace")), /* @__PURE__ */ React.createElement("nav", { className: "pg-line" }, ["global", "local", "grants"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: tab === k, "aria-pressed": tab === k, disabled: !space && k !== "global", onClick: () => tab !== k && reset(k) }, t(k))), tab !== "grants" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement("small", { role: "status" }, dirty && t("dirty")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.past.length, onClick: () => step("undo") }, t("undo")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.future.length, onClick: () => step("redo") }, t("redo")), /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict, active: dirty, onClick: preview }, t(panel === "diff" ? "diff" : "save")))), otherEdits > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("pendingEditors"), " · ", otherEdits), saved.stale?.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("stale"), " · ", saved.stale.length), message && /* @__PURE__ */ React.createElement("div", { role: "status", className: "pg-box" }, t(message), " ", message === "conflict" && /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload"))), tab === "grants" ? !conflict && /* @__PURE__ */ React.createElement(Grants, { ...{ t, items, item, select, result, mock }, space: space.workspaceId, configure: () => reset("local") }) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t(local ? "localHint" : "generalHint")), /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box" }, /* @__PURE__ */ React.createElement("strong", null, t("coverage")), /* @__PURE__ */ React.createElement("span", null, t("coverageOff")), /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement(Button, { active: panel === "mask", "aria-expanded": panel === "mask", onClick: () => toggle("mask") }, t(panel === "mask" ? "maskClose" : "maskTitle"))), panel === "mask" && /* @__PURE__ */ React.createElement(MaskPanel, { t, close: () => open("") }), /* @__PURE__ */ React.createElement(SettingGuide, { t }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { active: panel === "example", "aria-expanded": panel === "example", onClick: () => toggle("example") }, t("tryDocs")), ["new", "batch", "diff", "transfer"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: k === panel, onClick: () => toggle(k) }, t(k))), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
           modify({ ...draft, rules: {} });
           open("diff");
         } }, t(local ? "resetLocal" : "reset"))), panel === "example" && /* @__PURE__ */ React.createElement(Example, { t, close: () => open("") }), panel === "new" && /* @__PURE__ */ React.createElement("form", { className: "pg-box pg-line", onSubmit: add }, /* @__PURE__ */ React.createElement("input", { name: "title", "aria-label": t("name"), placeholder: t("name"), maxLength: 48, required: true }), /* @__PURE__ */ React.createElement("select", { name: "kind", "aria-label": t("kind") }, ["document", "folder", "table"].map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, t(k)))), /* @__PURE__ */ React.createElement("input", { name: "path", "aria-label": t("path"), placeholder: t("path"), maxLength: 180 }), /* @__PURE__ */ React.createElement("button", { className: "pg-btn", type: "submit" }, t("new")), /* @__PURE__ */ React.createElement("small", null, t("localOnly"))), panel === "batch" && /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box" }, t("selected"), " ", selected.length, /* @__PURE__ */ React.createElement(Pick, { t, label: t("action"), options: actions, value: action, set: (v) => {
@@ -1577,14 +1627,14 @@
           {
             key: revision,
             ...{ t, session, renderFactorySlot, local },
-            subject: local ? t("local") + " · " + (space.title || space.workspaceId) : t("global"),
+            subject: local ? t("local") + " · " + (workspaceTitle(space) || space.workspaceId) : t("global"),
             allow: commit,
             reject: () => {
               open("");
               notify("riskDenied");
             }
           }
-        )), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, !riskCount && /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict || impact?.failed, active: dirty, onClick: commit }, t("saveReview")), /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload")))), panel === "transfer" && /* @__PURE__ */ React.createElement("div", { className: "pg-box" }, /* @__PURE__ */ React.createElement("strong", null, t("importTarget"), " · ", local ? t("local") + " · " + (space.title || space.workspaceId) : t("global")), /* @__PURE__ */ React.createElement("p", null, t("transferHelp")), /* @__PURE__ */ React.createElement("textarea", { rows: 5, value: text, "aria-label": t("copy"), placeholder: t("copy"), maxLength: 65536, onChange: (e) => edit(e.target.value) }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+        )), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, !riskCount && /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict || impact?.failed, active: dirty, onClick: commit }, t("saveReview")), /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload")))), panel === "transfer" && /* @__PURE__ */ React.createElement("div", { className: "pg-box" }, /* @__PURE__ */ React.createElement("strong", null, t("importTarget"), " · ", local ? t("local") + " · " + (workspaceTitle(space) || space.workspaceId) : t("global")), /* @__PURE__ */ React.createElement("p", null, t("transferHelp")), /* @__PURE__ */ React.createElement("textarea", { rows: 5, value: text, "aria-label": t("copy"), placeholder: t("copy"), maxLength: 65536, onChange: (e) => edit(e.target.value) }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: () => {
           const output = template(draft);
           if (!text || text === output || window.confirm(t("replaceTemplate"))) edit(output);
         } }, t("export")), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
@@ -1629,16 +1679,22 @@
         const sessions = ctx.sessions.list, spaces = ctx.workspaces.list;
         const watchSession = (fn) => sessions.subscribe(fn);
         const watchSpaces = (fn) => spaces.subscribe(fn);
-        ctx.slots.registerFactory({ name: reviewSlot, scope: "session-maybe" }, ScopedReview);
+        const hasReview = registerReview(ctx.slots, reviewSlot, ScopedReview);
         function Settings({ t, onClose, renderFactorySlot }) {
           const editors = useRef(/* @__PURE__ */ new Map()).current;
           const list = useSyncExternalStore(watchSession, () => sessions.getSnapshot());
           const groups = useSyncExternalStore(watchSpaces, () => spaces.getSnapshot());
-          const space = workspace(list, groups);
-          const active = Object.values(list?.byId || {}).filter((s) => s.retainedBy?.mainView > 0);
-          const session = active.length === 1 ? active[0].id : void 0;
+          const { session, space } = sessionScope(list, groups);
           const scopeKey = JSON.stringify([session, space?.workspaceId]);
-          return /* @__PURE__ */ React.createElement("div", { className: "pg-root" }, /* @__PURE__ */ React.createElement("style", null, style_default), /* @__PURE__ */ React.createElement(Center, { key: scopeKey, ...{ t, space, onClose, session, renderFactorySlot, scopeKey, editors }, spaces: groups?.items }));
+          return /* @__PURE__ */ React.createElement("div", { className: "pg-root" }, /* @__PURE__ */ React.createElement("style", null, style_default), /* @__PURE__ */ React.createElement(
+            Center,
+            {
+              key: scopeKey,
+              ...{ t, space, onClose, session, scopeKey, editors },
+              renderFactorySlot: hasReview ? renderFactorySlot : void 0,
+              spaces: Array.isArray(groups?.items) ? groups.items : []
+            }
+          ));
         }
         function Launcher({ t, renderFactorySlot }) {
           const dialog = useRef(null);
@@ -1675,11 +1731,7 @@
             opened && /* @__PURE__ */ React.createElement(Settings, { t, renderFactorySlot, onClose: () => dialog.current.close() })
           ));
         }
-        const config = "plugins.bundle.config";
-        ctx.slots.inject(config, () => ctx.slots.register({ name: config, key: id, locale: id }, Settings));
-        const add = (name) => ctx.slots.register({ name, id, locale: id, order: 21 }, Launcher);
-        ctx.slots.inject("sidebar.footer.action", () => add("sidebar.footer.action"));
-        ctx.slots.inject("settings.action", () => ctx.slots.spec("sidebar.footer.action") ? [] : add("settings.action"));
+        registerEntries(ctx.slots, id, Settings, Launcher);
       }
       return { inject: ["slots", "sessions", "workspaces", "locale"], apply };
     }

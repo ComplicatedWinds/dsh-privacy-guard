@@ -1,3 +1,4 @@
+import { activeSession } from './compat.js'
 import { parseInput } from './input.js'
 export const actions = ['list', 'read', 'write', 'send']
 export const modes = ['REAL','LOCKED','MOCK','EMPTY','HIDDEN','MINIMAL','ISOLATED']
@@ -129,19 +130,30 @@ export function importDraft(text, layer, parent = blank()) {
   return validate(next, parent)
 }
 export function workspace(sessions, spaces) {
-  if (spaces?.phase !== 'ready') return null
-  const entries = sessions?.byId || {}
-  const active = Object.values(entries).filter(row => row.retainedBy?.mainView > 0)
-  if (active.length !== 1) return null
-  let [s] = active
+  return sessionScope(sessions, spaces).space
+}
+
+export function sessionScope(sessions, spaces) {
+  const active = activeSession(sessions)
+  return {session:active?.id, space:active ? owner(active,sessions.byId,spaces) : null}
+}
+
+function owner(s, entries, spaces) {
+  if (spaces?.phase !== 'ready' || !Array.isArray(spaces.items)) return null
   const seen = new Set()
   while (['subagent','side'].includes(s.origin)) {
-    if (seen.has(s.id) || !Object.hasOwn(entries,s.parentId)) return null
+    if (seen.has(s.id) || typeof s.parentId !== 'string' || !Object.hasOwn(entries,s.parentId)) return null
     seen.add(s.id)
     s = entries[s.parentId]
   }
-  const matches = spaces.items.filter(row => row.sessionIds.includes(s.id))
-  return matches.length === 1 && matches[0].workspaceId ? matches[0] : null
+  let match = null
+  for (const row of spaces.items) {
+    if (!Array.isArray(row?.sessionIds)) return null
+    if (!row.sessionIds.includes(s.id)) continue
+    if (match || typeof row.workspaceId !== 'string' || !row.workspaceId) return null
+    match = row
+  }
+  return match
 }
 
 // Deleted global custom resources may still have overrides in other workspaces.

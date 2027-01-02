@@ -1,6 +1,6 @@
 {
   "name": "dsh-privacy-guard",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "description": "Simulate file access and data sharing rules for each workspace in DeepSeek Harness.",
   "keywords": [
     "dsh-plugin",
@@ -12,7 +12,7 @@
   "type": "module",
   "main": "./index.js",
   "engines": {
-    "dsh": "^0.4.1-alpha.1"
+    "dsh": ">=0.0.1-rc.1 <=0.4.1-alpha.2"
   },
   "exports": {
     ".": "./index.js",
@@ -49,7 +49,7 @@
   },
   "scripts": {
     "build": "esbuild src/client.jsx --bundle --target=es2022 --charset=utf8 --outfile=client.js",
-    "test": "node --disallow-code-generation-from-strings tests/policy.test.js",
+    "test": "node --disallow-code-generation-from-strings --import ./tests/compat.test.js tests/policy.test.js",
     "prepack": "npm run build && npm test"
   },
   "devDependencies": {
