@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "dsh-security-guard",
-    "description": "Open Settings and expand How to use this plugin. Enable selected local identities to mask matching tool results, simulate a clock or block tools. Disabling stops processing new calls. Network traffic is outside scope."
+    "description": "In Settings, require approval or deny selected tools and simulated reads. Optionally mask local identities or simulate time. Rules match tool names and do not isolate files or block network traffic. Disabling stops future checks."
   }
 }

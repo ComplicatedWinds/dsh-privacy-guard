@@ -126,3 +126,57 @@ test('saving one layer preserves drafts based on an unchanged layer and rejects 
   assert.equal(sameProfile(local,{...local,values:{user:'Different'}}),false)
   assert.equal(sameProfile(local,{...local,scope:'other'}),false)
 })
+
+test('home-only masking recognizes mixed Windows separators and protects normalized path variants', () => {
+  const slash = String.fromCharCode(92)
+  const user = 'ExampleProfile'
+  const source = {home:()=>['C:','Profiles',user].join(slash)}
+  const profile = {mask:['home'],values:{home:'D:/Demo'}}
+  const filter = identityFilter(profile,source)
+  for (const left of [slash,'/']) for (const right of ['/',slash]) {
+    const path = ['c:',left,'Profiles',right,user,'/test'].join('')
+    assert.equal(filter(path),'D:/Demo/test')
+    assert.throws(()=>filter({[path]:1}))
+    assert.throws(()=>identityFilter({...profile,values:{home:path}},source))
+  }
+  for (const sep of [slash+'/',slash.repeat(3),'//','／']) {
+    const path = 'C:'+sep+'Profiles/'+user
+    assert.throws(()=>filter(path))
+  }
+})
+
+test('home path residuals are checked even when another enabled source matches part of the path', () => {
+  const filter = identityFilter({mask:['computer','home'],values:{computer:'Demo',home:'Z:/Public'}},
+    {computer:()=> 'LAB',home:()=> 'C:/Profiles/Tester'})
+  assert.throws(()=>filter('C:/Profiles/Te\u200bster LAB'))
+})
+
+test('blank-looking values never become new parameters or active aliases', () => {
+  for (const value of ['\u1160','\u3164','\uffa0','\u115f','\u2800\u1160','\u0300\u3164','a\u2028b']) {
+    const invalid = {...emptyProfile(''),values:{user:value},mask:['user']}
+    assert.throws(()=>saveProfile([],invalid))
+    assert.throws(()=>identityFilter(invalid,sources))
+  }
+})
+
+test('serialized text preserves string escapes, whitespace, duplicate fields and exact number lexemes', () => {
+  const alias = 'D:' + String.fromCharCode(92) + 'Test'
+  const filter = identityFilter({mask:['home'],values:{home:alias}}, {home:()=> 'C:/Users/ExampleUser'})
+  const token = JSON.stringify(alias)
+  const prefix = ' { "id":90071992547409931234, "x":1.000e+4, '
+  const value = prefix + '"p":"C:/Users/ExampleUser","p":"C:/Users/ExampleUser" } '
+  assert.equal(filter(value),prefix + '"p":'+token+',"p":'+token+' } ')
+  assert.equal(JSON.parse(filter(value)).p,alias)
+  assert.equal(filter(filter(value)),filter(value))
+  assert.throws(()=>filter('{"C:/Users/ExampleUser": 0}'))
+})
+
+test('masking encoded JSON string values cannot add fields or alter unrelated JSON', () => {
+  const alias = 'Demo","extra":"field'
+  const filter = identityFilter({mask:['user'],values:{user:alias}},{user:()=> 'ExampleUser'})
+  const text = '{"owner":"ExampleUser","items":["Example\\u0055ser"]}'
+  assert.deepEqual(JSON.parse(filter(text)),{owner:alias,items:[alias]})
+  assert.equal(filter('prefix: ExampleUser'),'prefix: '+alias)
+  assert.equal(filter('[1.00, 2.000, null]'),'[1.00, 2.000, null]')
+  assert.equal(filter('{bad ExampleUser'),'{bad '+alias)
+})

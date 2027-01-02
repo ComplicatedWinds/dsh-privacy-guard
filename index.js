@@ -1,4 +1,5 @@
 import { homedir, hostname, userInfo } from 'node:os'
+import { installPermissions } from './src/permissions.js'
 import { installMask } from './src/identity.js'
 import { createRequire } from 'node:module'
 import { isAbsolute, join } from 'node:path'
@@ -40,17 +41,11 @@ export function apply(ctx, config) {
       const space = ctx.workspaceRegistry.resolveBySession(owner.id)
       if (space) { scope = space.id; break }
     }
-    return effectiveProfile(rows,scope)
+    const current = effectiveProfile(rows,scope)
+    return scope && !current.scope ? {...current,scope} : current
   }
   const prepareMask = installMask(ctx,{computer:hostname,user:() => userInfo().username,home:homedir})
-  ctx.tools.guard(exec => {
-    if (!exec.agent) return
-    try {
-      const current = profile(exec.agent)
-      if (current.blocked.includes(exec.name)) return 'Blocked by the Agent tool policy.'
-      return prepareMask(exec,current)
-    } catch { return 'Agent policy unavailable. Check the privacy guard settings.' }
-  })
+  const checkedProfile = installPermissions(ctx,profile,prepareMask)
   ctx.tools.register(host.defineTool({
     name:reader,
     description:'Read one user-configured simulated Agent parameter. Never returns a real machine value. An unset key is unavailable.',
@@ -58,7 +53,7 @@ export function apply(ctx, config) {
     output:{schema:{type:'string'},render:(_args,value) => [{type:'text',text:value}]},
     async execute({key},exec) {
       if (!exec.agent) throw Error('Agent required')
-      const value = readParameter(profile(exec.agent),key)
+      const value = readParameter(checkedProfile(exec),key)
       if (value === null) throw Error('Parameter unavailable')
       return value
     },

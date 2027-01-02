@@ -15,6 +15,8 @@ const sampleTable = JSON.stringify([
   {name:'token', type:'text', view:'HIDDEN'}
 ],null,2)
 
+const draftKey = scope => scope ? globalKey + ':' + encodeURIComponent(scope) : globalKey
+const loadSaved = scope => load(draftKey(scope))
 function load(key) {
   let target = globalKey
   try {
@@ -330,7 +332,7 @@ window.__ModuleLoader__.load({
     function Center({t, space, onClose, modal, openSettings, session, renderFactorySlot, editors, scopeKey, spaces}) {
       const diff = useRef(null)
       const [revision,bump] = useState(0)
-      const keyFor = tab => tab === 'global' ? globalKey : globalKey + ':' + encodeURIComponent(space.workspaceId)
+      const keyFor = tab => draftKey(tab === 'global' ? '' : space.workspaceId)
       const [initial] = useState(() => resumeEditor(editors,scopeKey,k => load(keyFor(k))))
       const [tab,switchTab] = useState(initial.tab)
       const local = tab !== 'global'
@@ -388,7 +390,7 @@ window.__ModuleLoader__.load({
         return true
       }
       const header = <div className="pg-line pg-head">
-        <strong>{t("title")}</strong><small>0.0.9</small><b>{t("notice")}</b>
+        <strong>{t("title")}</strong><small>0.0.10</small><b>{t("notice")}</b>
         {modal && openSettings && <Button onClick={() => {if (close()) openSettings()}}>{t("workSettings")}</Button>}
         {onClose && <Button data-pg-close="" onClick={close} aria-label={t("close")}
           aria-keyshortcuts={modal ? "Escape" : undefined} title={modal ? t("exitHint") : t("close")}>
@@ -584,7 +586,7 @@ window.__ModuleLoader__.load({
             renderFactorySlot={hasReview ? renderFactorySlot : undefined} spaces={Array.isArray(groups?.items) ? groups.items : []}/>
         return <div className="pg-root"><style>{css}</style>
           {!modal && <Instructions t={t}/>}
-          {!modal && (form ? <WorkPanel t={t} form={form} space={space}/> : <p>{t("workMissing")}</p>)}
+          {!modal && (form ? <WorkPanel t={t} form={form} space={space} loadSaved={loadSaved}/> : <p>{t("workMissing")}</p>)}
           {modal ? center : <details className="pg-lab"><summary>{t("lab")}</summary>{center}</details>}
         </div>
       }

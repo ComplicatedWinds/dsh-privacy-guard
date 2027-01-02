@@ -56,3 +56,13 @@
 .pg-root .pg-instructions li,.pg-root .pg-instructions div{margin-block:7px}
 .pg-root .pg-masking{display:grid;gap:6px;padding:12px;background:var(--soft);border-radius:9px}
 .pg-root .pg-masking .pg-line{margin:0}
+.pg-root .pg-access{display:grid;gap:10px;min-width:0;overflow-wrap:anywhere}
+.pg-root .pg-access details[open]>summary{margin-bottom:8px}
+.pg-root .pg-access .pg-matrix{min-width:0;margin-block:4px}
+.pg-root .pg-work .pg-access .pg-permission{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(100px,1fr) minmax(0,1fr);align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--edge)}
+.pg-root .pg-permission select{width:100%;min-width:0}
+.pg-root .pg-permission.pg-columns{font-weight:600}
+@container (max-width:460px){.pg-root .pg-work .pg-access .pg-permission{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}.pg-root .pg-permission>span:first-child{grid-column:1/-1;font-weight:600}.pg-root .pg-permission.pg-columns>span:first-child{display:none}}
+.pg-root .pg-by-tool{display:grid;gap:5px;padding:10px;margin-block-start:8px;border-radius:9px;background:var(--soft)}
+.pg-root .pg-by-tool>div{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.pg-root .pg-permission .pg-after{text-align:end}

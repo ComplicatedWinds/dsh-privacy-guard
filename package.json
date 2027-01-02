@@ -1,7 +1,7 @@
 {
   "name": "dsh-privacy-guard",
-  "version": "0.0.9",
-  "description": "Mask selected identities in local Agent tool results, configure simulated values and clocks, block named tools and preview policies.",
+  "version": "0.0.10",
+  "description": "Require approval or deny selected Agent tool calls, mask local identities and configure simulated parameters.",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",
@@ -49,7 +49,7 @@
   },
   "scripts": {
     "build": "esbuild src/client.jsx --bundle --target=es2022 --charset=utf8 --outfile=client.js",
-    "test": "node --disallow-code-generation-from-strings --import ./tests/compat.test.js --import ./tests/agent.test.js --import ./tests/identity.test.js tests/policy.test.js",
+    "test": "node --disallow-code-generation-from-strings --import ./tests/compat.test.js --import ./tests/agent.test.js --import ./tests/identity.test.js --import ./tests/permissions.test.js tests/policy.test.js",
     "prepack": "npm run build && npm test"
   },
   "devDependencies": {

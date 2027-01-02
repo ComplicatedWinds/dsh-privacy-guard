@@ -1,45 +1,4 @@
 (() => {
-  // src/identity.js
-  var coveredTools = ["bash", "read", "run_code", "ops_bash", "ops_inspect_local_file", "ops_read_files", "ops_glob", "ops_grep"];
-
-  // src/input.js
-  function decimal(text) {
-    const [coefficient, exponent = "0"] = text.toLowerCase().split("e");
-    const [whole, fraction = ""] = coefficient.replace(/^-/, "").split(".");
-    const digits = (whole + fraction).replace(/^0+/, "");
-    if (!digits) return "0";
-    let end = digits.length;
-    while (digits[end - 1] === "0") end--;
-    const power = Number(exponent) - fraction.length + digits.length - end;
-    return digits.slice(0, end) + "e" + power;
-  }
-  function numberEdit(text) {
-    if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(text)) return text;
-    const value = Number(text);
-    if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value)) return text;
-    return decimal(text) === decimal(String(value)) ? value : text;
-  }
-  function parseInput(text) {
-    if (typeof text !== "string") throw new Error("invalid");
-    const parsed = JSON.parse(text);
-    const objects = [];
-    const tokens = /"(?:[^"\\]|\\.)*"|[{}]|-?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?/g;
-    for (const match of text.matchAll(tokens)) {
-      const token = match[0];
-      if (token === "{") objects.push(/* @__PURE__ */ new Set());
-      else if (token === "}") objects.pop();
-      else if (token[0] === '"') {
-        let next = match.index + token.length;
-        while (/\s/.test(text[next])) next++;
-        if (text[next] !== ":") continue;
-        const key = JSON.parse(token), keys2 = objects.at(-1);
-        if (keys2.has(key)) throw new Error("duplicateKey");
-        keys2.add(key);
-      } else if (typeof numberEdit(token) !== "number") throw new Error("lossyNumber");
-    }
-    return parsed;
-  }
-
   // src/compat.js
   function activeSession(list) {
     if (!list?.byId || list.phase !== void 0 && list.phase !== "ready") return null;
@@ -83,6 +42,44 @@
     const row = Array.isArray(spaces) ? spaces.find((space) => space?.workspaceId === id2) : null;
     const title = workspaceTitle(row);
     return (title ? `${title} (${id2})` : id2 || fallback) + " · ";
+  }
+
+  // src/input.js
+  function decimal(text) {
+    const [coefficient, exponent = "0"] = text.toLowerCase().split("e");
+    const [whole, fraction = ""] = coefficient.replace(/^-/, "").split(".");
+    const digits = (whole + fraction).replace(/^0+/, "");
+    if (!digits) return "0";
+    let end = digits.length;
+    while (digits[end - 1] === "0") end--;
+    const power = Number(exponent) - fraction.length + digits.length - end;
+    return digits.slice(0, end) + "e" + power;
+  }
+  function numberEdit(text) {
+    if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(text)) return text;
+    const value = Number(text);
+    if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value)) return text;
+    return decimal(text) === decimal(String(value)) ? value : text;
+  }
+  function parseInput(text) {
+    if (typeof text !== "string") throw new Error("invalid");
+    const parsed = JSON.parse(text);
+    const objects = [];
+    const tokens = /"(?:[^"\\]|\\.)*"|[{}]|-?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?/g;
+    for (const match of text.matchAll(tokens)) {
+      const token = match[0];
+      if (token === "{") objects.push(/* @__PURE__ */ new Set());
+      else if (token === "}") objects.pop();
+      else if (token[0] === '"') {
+        let next = match.index + token.length;
+        while (/\s/.test(text[next])) next++;
+        if (text[next] !== ":") continue;
+        const key = JSON.parse(token), keys2 = objects.at(-1);
+        if (keys2.has(key)) throw new Error("duplicateKey");
+        keys2.add(key);
+      } else if (typeof numberEdit(token) !== "number") throw new Error("lossyNumber");
+    }
+    return parsed;
   }
 
   // src/policy.js
@@ -259,9 +256,76 @@
     return { past: [...past.slice(-19), draft], draft: next, future: [] };
   }
 
+  // src/access.js
+  var toolGroups = {
+    fileList: ["glob", "ops_glob", "ops_stat", "grep", "ops_grep"],
+    fileRead: ["read", "read_image", "ops_inspect_local_file", "ops_read_files", "grep", "ops_grep"],
+    fileWrite: ["write", "edit", "apply_patch", "ops_write_file", "ops_edit_file", "ops_remove"],
+    commandRun: ["bash", "ops_bash"],
+    programRun: ["run_code"]
+  };
+  var groupKeys = Object.keys(toolGroups);
+  var level = (value) => value === "deny" ? 2 : value === "ask" ? 1 : 0;
+  function stricter(a, b) {
+    return level(a) > level(b) ? a : b;
+  }
+  function mergeAccess(parent = {}, local2 = {}) {
+    const result = { ...parent };
+    for (const [key, mode] of Object.entries(local2)) result[key] = stricter(result[key], mode);
+    return result;
+  }
+  function importRestrictions(saved, parameters) {
+    if (!saved?.draft || !saved.common || saved.failed || saved.stale?.length) throw Error("invalidDraft");
+    const restrictions = {};
+    const keep = (key, value) => {
+      if (level(value)) restrictions[key] = value;
+    };
+    const file = resolve({ id: "workspace" }, saved.common, saved.draft);
+    keep("fileList", file.list);
+    keep("fileRead", file.read);
+    keep("fileWrite", file.write);
+    for (const id2 of parameters) keep(id2, resolve({ id: id2 }, saved.common, saved.draft).read);
+    return restrictions;
+  }
+  function accessFor(exec, profile, reader2, parameters) {
+    if (profile.blocked.includes(exec.name)) return { mode: "deny", keys: [] };
+    if (!profile.access) return null;
+    let keys2;
+    if (exec.name === reader2) {
+      const key = exec.arguments?.key;
+      if (!parameters.includes(key)) return { mode: "deny", keys: [] };
+      keys2 = [key];
+    } else keys2 = groupKeys.filter((k) => toolGroups[k].includes(exec.name));
+    const mode = keys2.reduce((v, k) => stricter(v, profile.access[k]), void 0);
+    return mode ? { mode, keys: keys2.filter((k) => profile.access[k] === mode) } : null;
+  }
+  var blockedNames = (names) => [...new Set(names.split(/[,，\s]+/u).filter(Boolean))];
+  function previewAccess(parent, row, reader2, parameters) {
+    const blocked = [.../* @__PURE__ */ new Set([...parent?.blocked ?? [], ...blockedNames(row.names)])];
+    const access = mergeAccess(parent?.access, row.access);
+    const mode = (name, key) => accessFor({ name, arguments: { key } }, { access, blocked }, reader2, parameters)?.mode;
+    const tools = [...new Set(Object.values(toolGroups).flat())].map((name) => ({ name, mode: mode(name) }));
+    const params = Object.fromEntries(parameters.map((key) => [key, mode(reader2, key)]));
+    return { blocked, access, tools, params };
+  }
+  function protectionChanges(base, blocked, mask) {
+    const changes = [];
+    for (const [field, before, after] of [["blocked", base.blocked, blocked], ["mask", base.mask ?? [], mask]]) {
+      const prior = new Set(before), next = new Set(after);
+      for (const [label, items, other] of [["removed", prior, next], ["added", next, prior]]) {
+        const keys2 = [...items].filter((k) => !other.has(k));
+        if (keys2.length) changes.push({ field, label, keys: keys2 });
+      }
+    }
+    return changes;
+  }
+
   // src/agent.js
+  var reader = "privacy_guard_read";
   var identityKeys = ["computer", "user", "home"];
   var staticKeys = builtins.filter((x) => x.category !== "file" && x.category !== "out" && !noSendDemo(x.id) && !["clock", "timezone"].includes(x.id)).map((x) => x.id);
+  var parameterKeys = [...staticKeys, "clock", "timezone"];
+  var accessKeys = [...groupKeys, ...parameterKeys];
   var emptyProfile = (scope) => ({ scope, blocked: [], values: {}, clock: null });
   function check2(ok) {
     if (!ok) throw Error("invalidProfile");
@@ -298,6 +362,9 @@
     const time = clock.start + (now - clock.at);
     return wallTime(time, clock.zone).replace("T", " ") + " " + clock.zone;
   }
+  function validBlockedNames(names) {
+    return Array.isArray(names) && names.length <= 128 && names.every((k) => typeof k === "string" && /^[a-zA-Z0-9_.:-]{1,128}$/.test(k));
+  }
   function readProfiles(raw) {
     check2(typeof raw === "string" && raw.length <= 65536);
     const rows = parseInput(raw);
@@ -305,11 +372,16 @@
     const seen = /* @__PURE__ */ new Set();
     for (const row of rows) {
       const fields2 = ["scope", "values", "clock", "blocked"];
-      check2(shape(row, fields2) || shape(row, [...fields2, "mask"]));
+      check2(object(row));
+      for (const optional of ["mask", "access"]) if (Object.hasOwn(row, optional)) fields2.push(optional);
+      check2(shape(row, fields2));
+      if (Object.hasOwn(row, "access")) {
+        check2(object(row.access) && Object.entries(row.access).every(([key, mode]) => accessKeys.includes(key) && (mode === "ask" || mode === "deny")));
+      }
       const { scope, blocked, values, clock } = row;
       check2(typeof scope === "string" && scope.length <= 256 && !/[\x00-\x1f]/.test(scope) && !seen.has(scope));
       seen.add(scope);
-      check2(Array.isArray(blocked) && blocked.length <= 128 && blocked.every((k) => typeof k === "string" && /^[a-zA-Z0-9_.:-]{1,128}$/.test(k)));
+      check2(validBlockedNames(blocked));
       check2(object(values));
       if (Object.hasOwn(row, "mask")) {
         check2(Array.isArray(row.mask) && row.mask.length <= identityKeys.length);
@@ -327,9 +399,13 @@
     }
     return rows;
   }
+  function validParameterValue(value) {
+    return typeof value === "string" && value.length <= 512 && /[^\s\p{C}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/u.test(value) && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value);
+  }
   function saveProfile(rows, row) {
+    check2(Object.values(row.values).every(validParameterValue));
     const next = rows.filter((x) => x.scope !== row.scope);
-    if (row.blocked.length || Object.keys(row.values).length || row.clock) next.push(row);
+    if (row.blocked.length || Object.keys(row.values).length || row.clock || row.access && Object.keys(row.access).length) next.push(row);
     const raw = JSON.stringify(next);
     readProfiles(raw);
     return raw;
@@ -345,6 +421,9 @@
   function sameProfile(before, current) {
     return before.scope === current.scope && JSON.stringify(before) === JSON.stringify(current);
   }
+
+  // src/identity.js
+  var coveredTools = ["bash", "read", "run_code", "ops_bash", "ops_inspect_local_file", "ops_read_files", "ops_glob", "ops_grep"];
 
   // src/work.jsx
   function workComponents(React, Button) {
@@ -370,7 +449,7 @@
         }
         change2({ input, zone: zone2, clock });
       }
-      return /* @__PURE__ */ React.createElement("div", { className: "pg-clock" }, /* @__PURE__ */ React.createElement("label", null, t("timezone"), /* @__PURE__ */ React.createElement("select", { value: zone, onChange: (e) => edit(data?.input || "", e.target.value) }, list.map((z) => /* @__PURE__ */ React.createElement("option", { key: z }, z)))), /* @__PURE__ */ React.createElement("label", null, t("startTime"), /* @__PURE__ */ React.createElement(
+      return /* @__PURE__ */ React.createElement("div", { className: "pg-clock" }, /* @__PURE__ */ React.createElement("label", null, t("timezone"), /* @__PURE__ */ React.createElement("select", { value: zone, onChange: (e) => edit(data?.input || "", e.target.value) }, !list.includes(zone) && /* @__PURE__ */ React.createElement("option", { value: zone }, zone), list.map((z) => /* @__PURE__ */ React.createElement("option", { key: z }, z)))), /* @__PURE__ */ React.createElement("label", null, t("startTime"), /* @__PURE__ */ React.createElement(
         "input",
         {
           type: "datetime-local",
@@ -378,18 +457,34 @@
           value: data?.input ?? "",
           onChange: (e) => edit(e.target.value, zone)
         }
-      )), current ? /* @__PURE__ */ React.createElement("span", { className: "pg-time" }, current) : data?.input && /* @__PURE__ */ React.createElement("span", { role: "alert" }, t("invalidClock")));
+      )), current ? /* @__PURE__ */ React.createElement("span", { className: "pg-time" }, current) : /* @__PURE__ */ React.createElement("span", { role: "status" }, t(data?.input ? "invalidClock" : "clockRequired")));
     }
     function Instructions({ t }) {
-      return /* @__PURE__ */ React.createElement("details", { className: "pg-instructions" }, /* @__PURE__ */ React.createElement("summary", null, t("guideTitle")), /* @__PURE__ */ React.createElement("ol", null, ["guideScope", "guideValues", "guideTest", "guideClock", "guideDisable"].map((key) => /* @__PURE__ */ React.createElement("li", { key }, t(key)))), /* @__PURE__ */ React.createElement("div", null, t("guideLimits")), /* @__PURE__ */ React.createElement("div", null, t("maskTools"), " · ", /* @__PURE__ */ React.createElement("code", null, coveredTools.join(", "))));
+      return /* @__PURE__ */ React.createElement("details", { className: "pg-instructions" }, /* @__PURE__ */ React.createElement("summary", null, t("guideTitle")), /* @__PURE__ */ React.createElement("ol", null, ["guideScope", "guideValues", "guideTest", "guideClock", "accessGuide", "accessCheck", "guideDisable"].map((key) => /* @__PURE__ */ React.createElement("li", { key }, t(key)))), /* @__PURE__ */ React.createElement("div", null, t("guideLimits")), /* @__PURE__ */ React.createElement("div", null, t("maskTools"), " · ", /* @__PURE__ */ React.createElement("code", null, coveredTools.join(", "))));
     }
     function Inherited({ t, common, row }) {
       const clock = useClock(!row.time && common.clock);
       const values = Object.entries(common.values).filter(([key]) => !Object.hasOwn(row.values, key));
       if (!values.length && !common.blocked.length && !clock) return null;
-      return /* @__PURE__ */ React.createElement("details", { className: "pg-inherited" }, /* @__PURE__ */ React.createElement("summary", null, t("inherited"), common.blocked.length ? ` · ${t("blockedTools")} (${common.blocked.length})` : ""), /* @__PURE__ */ React.createElement("dl", null, values.map(([key, value]) => /* @__PURE__ */ React.createElement("div", { key }, /* @__PURE__ */ React.createElement("dt", null, t(key)), /* @__PURE__ */ React.createElement("dd", null, value))), clock && /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("dt", null, t("clock")), /* @__PURE__ */ React.createElement("dd", null, clock)), !!common.blocked.length && /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("dt", null, t("blockedTools")), /* @__PURE__ */ React.createElement("dd", null, common.blocked.join(", ")))));
+      return /* @__PURE__ */ React.createElement("details", { className: "pg-inherited" }, /* @__PURE__ */ React.createElement("summary", null, t("inherited"), common.blocked.length ? ` · ${t("blockedTools")} (${common.blocked.length})` : ""), /* @__PURE__ */ React.createElement("dl", null, values.map(([key, value]) => /* @__PURE__ */ React.createElement("div", { key }, /* @__PURE__ */ React.createElement("dt", null, t(key)), /* @__PURE__ */ React.createElement("dd", null, validParameterValue(value) ? value : t("invalidInherited")))), clock && /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("dt", null, t("clock")), /* @__PURE__ */ React.createElement("dd", null, clock)), !!common.blocked.length && /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("dt", null, t("blockedTools")), /* @__PURE__ */ React.createElement("dd", null, common.blocked.join(", ")))));
     }
-    function WorkPanel({ t, form, space }) {
+    function Permissions({ t, row, parent, local: local2, patch, copy }) {
+      const inherited = local2 ? parent?.access : void 0;
+      const { access, blocked, tools, params } = previewAccess(local2 ? parent : null, row, reader, parameterKeys);
+      const effective = { ...access, ...params };
+      const count = (keys2) => keys2.filter((k) => effective[k]).length;
+      function choose(key, mode) {
+        const access2 = { ...row.access };
+        if (mode) access2[key] = mode;
+        else delete access2[key];
+        patch({ access: access2 });
+      }
+      function matrix(keys2) {
+        return /* @__PURE__ */ React.createElement("div", { className: "pg-matrix" }, /* @__PURE__ */ React.createElement("div", { className: "pg-permission pg-columns", "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("span", null, t("accessItem")), /* @__PURE__ */ React.createElement("span", null, t("accessChosen")), /* @__PURE__ */ React.createElement("span", null, t("accessAfter"))), keys2.map((key) => /* @__PURE__ */ React.createElement("label", { key, className: "pg-permission" }, /* @__PURE__ */ React.createElement("span", null, t(key)), /* @__PURE__ */ React.createElement("select", { value: row.access[key] ?? "", onChange: (e) => choose(key, e.target.value) }, /* @__PURE__ */ React.createElement("option", { value: "" }, t(local2 ? "inherit" : "accessHost")), /* @__PURE__ */ React.createElement("option", { value: "ask" }, t("ask")), /* @__PURE__ */ React.createElement("option", { value: "deny" }, t("deny"))), /* @__PURE__ */ React.createElement("span", { className: "pg-after" }, t(effective[key] || "accessHost"), inherited?.[key] && inherited[key] === effective[key] ? ` · ${t("agentGlobal")}` : ""))));
+      }
+      return /* @__PURE__ */ React.createElement("div", { className: "pg-access" }, /* @__PURE__ */ React.createElement("strong", null, t("liveHeading")), /* @__PURE__ */ React.createElement("div", null, t("accessHint")), matrix(groupKeys), !!blocked.length && /* @__PURE__ */ React.createElement("div", null, t("accessBlockInfo"), " · ", /* @__PURE__ */ React.createElement("code", null, blocked.join(", "))), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, t("accessNames")), groupKeys.map((k) => /* @__PURE__ */ React.createElement("div", { key: k }, t(k), " · ", /* @__PURE__ */ React.createElement("code", null, toolGroups[k].join(", ")))), /* @__PURE__ */ React.createElement("div", { className: "pg-by-tool" }, /* @__PURE__ */ React.createElement("b", null, t("accessPreview")), tools.map(({ name, mode }) => /* @__PURE__ */ React.createElement("div", { key: name }, /* @__PURE__ */ React.createElement("code", null, name), /* @__PURE__ */ React.createElement("span", null, t(mode || "accessHost")))))), /* @__PURE__ */ React.createElement("div", null, t("accessScope")), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, t("accessParams"), " (", count(parameterKeys), "/", parameterKeys.length, ")"), /* @__PURE__ */ React.createElement("div", null, t("accessParamHint")), matrix(parameterKeys)), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement(Button, { onClick: copy }, t("accessCopy"))), /* @__PURE__ */ React.createElement("div", null, t("accessSource")));
+    }
+    function WorkPanel({ t, form, space, loadSaved: loadSaved2 }) {
       const watch = useMemo(() => [(fn) => form.subscribe(fn), () => form.getSnapshot()], [form]);
       const state = useSyncExternalStore(...watch);
       const [local2, choose] = useState(false);
@@ -420,6 +515,7 @@
       const row = draft ?? {
         scope,
         base,
+        access: base.access ?? {},
         values: base.values,
         mask: base.mask ?? [],
         names: base.blocked.join(", "),
@@ -427,20 +523,56 @@
       };
       const stale = row.scope !== scope || !sameProfile(row.base, base);
       const patch = (fields2) => record2({ ...row, ...fields2 });
+      const blocked = blockedNames(row.names);
+      const badNames = !validBlockedNames(blocked);
+      const invalid = Object.keys(row.values).filter((key) => !validParameterValue(row.values[key]));
+      const invalidTime = !!row.time && !row.time.clock;
+      const canApply = scope !== void 0 && !busy && draft && !stale && state.writable && !invalid.length && !badNames && !invalidTime;
       const common = rows.find((x) => x.scope === "");
+      const label = local2 ? `${t("local")} · ${workspaceTitle(space) || scope || t("noWorkspace")}` : t("agentGlobal");
+      function changes(before, after) {
+        const missing = local2 ? "inherit" : "accessHost";
+        return accessKeys.filter((k) => before[k] !== after[k]).map((k) => `${t(k)} · ${t(before[k] || missing)} → ${t(after[k] || missing)}`);
+      }
+      function copy() {
+        if (scope === void 0 || busy || stale || !state.writable) return;
+        try {
+          const imported = importRestrictions(loadSaved2(scope), parameterKeys);
+          const access = mergeAccess(row.access, imported);
+          const lines = changes(row.access, access);
+          if (!lines.length) {
+            record2(draft, "accessEmpty");
+            return;
+          }
+          if (window.confirm([label, t("accessCopyNote"), ...lines].join("\n"))) patch({ access });
+        } catch {
+          record2(draft, "accessFailed");
+        }
+      }
       async function apply() {
-        if (scope === void 0 || !draft || busy || stale || !state.writable) return;
+        if (!canApply) return;
         let raw;
         try {
-          const blocked = [...new Set(row.names.split(/[,，\s]+/u).filter(Boolean))];
-          raw = saveProfile(rows, { scope, blocked, values: row.values, ...row.mask.length ? { mask: row.mask } : {}, clock: row.time?.clock ?? null });
+          raw = saveProfile(rows, {
+            scope,
+            blocked,
+            values: row.values,
+            clock: row.time?.clock ?? null,
+            ...row.mask.length ? { mask: row.mask } : {},
+            ...Object.keys(row.access).length ? { access: row.access } : {}
+          });
         } catch {
           record2(row, "invalidProfile");
           return;
         }
         const warning = row.mask.length || local2 && common?.mask?.length ? "\n" + t("maskConfirm") : "";
-        const label = local2 ? `${t("local")} · ${workspaceTitle(space) || scope}` : t("agentGlobal");
-        if (!window.confirm(label + "\n" + t("workConfirm") + warning)) return;
+        const lines = changes(base.access ?? {}, row.access);
+        for (const { field, label: label2, keys: keys2 } of protectionChanges(base, blocked, row.mask)) {
+          const names = field === "mask" ? keys2.map((k) => t(k)) : keys2;
+          lines.push(`${t(label2 === "added" ? "protectionAdded" : "protectionRemoved")} · ${t(field === "mask" ? "maskHeading" : "blockedTools")} · ${names.join(", ")}`);
+        }
+        const summary = lines.length ? [t("accessDiff"), ...lines] : [];
+        if (!window.confirm([label, t("workConfirm") + warning, ...summary].join("\n"))) return;
         wait(true);
         try {
           const ok = await applyProfiles(form, raw, state.revision);
@@ -452,10 +584,11 @@
         }
       }
       const available = staticKeys.filter((key) => !Object.hasOwn(row.values, key));
-      return /* @__PURE__ */ React.createElement("section", { className: "pg-work" }, /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement("strong", null, t("workSettings")), /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement(Button, { active: !local2, disabled: busy, "aria-pressed": !local2, onClick: () => choose(false) }, t("agentGlobal")), /* @__PURE__ */ React.createElement(Button, { active: local2, disabled: !space || busy, "aria-pressed": local2, onClick: () => choose(true) }, t("local"))), /* @__PURE__ */ React.createElement("p", null, t("boundary")), local2 && scope && /* @__PURE__ */ React.createElement("strong", null, workspaceTitle(space) || scope), local2 && scope && common && /* @__PURE__ */ React.createElement(Inherited, { key: scope, t, common, row }), /* @__PURE__ */ React.createElement("fieldset", { key: scope, disabled: !state.writable || busy || stale || scope === void 0 }, /* @__PURE__ */ React.createElement("legend", null, t("agentParams")), Object.entries(row.values).map(([key, value]) => /* @__PURE__ */ React.createElement("div", { key, className: "pg-value" }, /* @__PURE__ */ React.createElement("label", null, t(key), /* @__PURE__ */ React.createElement(
+      return /* @__PURE__ */ React.createElement("section", { className: "pg-work" }, /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement("strong", null, t("workSettings")), /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement(Button, { active: !local2, disabled: busy, "aria-pressed": !local2, onClick: () => choose(false) }, t("agentGlobal")), /* @__PURE__ */ React.createElement(Button, { active: local2, disabled: !space || busy, "aria-pressed": local2, onClick: () => choose(true) }, t("local"))), /* @__PURE__ */ React.createElement("p", null, t("boundary")), local2 && scope && /* @__PURE__ */ React.createElement("strong", null, workspaceTitle(space) || scope), local2 && scope && common && Object.entries(common.values).some(([k, v]) => !Object.hasOwn(row.values, k) && !validParameterValue(v)) && /* @__PURE__ */ React.createElement("p", { role: "alert" }, t("invalidInherited")), local2 && scope && common && /* @__PURE__ */ React.createElement(Inherited, { key: scope, t, common, row }), /* @__PURE__ */ React.createElement("fieldset", { key: scope, disabled: !state.writable || busy || stale || scope === void 0 }, /* @__PURE__ */ React.createElement("legend", null, t("agentParams")), Object.entries(row.values).map(([key, value]) => /* @__PURE__ */ React.createElement("div", { key, className: "pg-value" }, /* @__PURE__ */ React.createElement("label", null, t(key), /* @__PURE__ */ React.createElement(
         "input",
         {
           value,
+          "aria-invalid": invalid.includes(key),
           maxLength: 512,
           autoComplete: "off",
           spellCheck: false,
@@ -465,7 +598,7 @@
         const values = { ...row.values };
         delete values[key];
         patch({ values, mask: row.mask.filter((k) => k !== key) });
-      } }, t("remove")))), !!available.length && /* @__PURE__ */ React.createElement("select", { "aria-label": t("addParam"), value: "", onChange: (e) => patch({ values: { ...row.values, [e.target.value]: "" } }) }, /* @__PURE__ */ React.createElement("option", { disabled: true, value: "" }, t("addParam")), available.map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, t(k)))), /* @__PURE__ */ React.createElement("div", { className: "pg-masking", role: "group", "aria-label": t("maskHeading") }, /* @__PURE__ */ React.createElement("strong", null, t("maskHeading")), /* @__PURE__ */ React.createElement("div", null, t("maskHint")), identityKeys.map((key) => {
+      } }, t("remove")))), !!invalid.length && /* @__PURE__ */ React.createElement("span", { role: "status" }, t("parameterHint"), " · ", invalid.map((tKey) => t(tKey)).join(", ")), !!available.length && /* @__PURE__ */ React.createElement("select", { "aria-label": t("addParam"), value: "", onChange: (e) => patch({ values: { ...row.values, [e.target.value]: "" } }) }, /* @__PURE__ */ React.createElement("option", { disabled: true, value: "" }, t("addParam")), available.map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, t(k)))), /* @__PURE__ */ React.createElement("div", { className: "pg-masking", role: "group", "aria-label": t("maskHeading") }, /* @__PURE__ */ React.createElement("strong", null, t("maskHeading")), /* @__PURE__ */ React.createElement("div", null, t("maskHint")), identityKeys.map((key) => {
         const inherited = local2 && common?.mask?.includes(key);
         const enabled = row.mask.includes(key);
         if (!inherited && !Object.hasOwn(row.values, key)) return null;
@@ -477,7 +610,7 @@
             onChange: (e) => patch({ mask: e.target.checked ? [...row.mask, key] : row.mask.filter((k) => k !== key) })
           }
         ), t(inherited ? "maskKeepLocal" : "maskOpt"), " · ", t(key)));
-      }), !!(row.mask.length || local2 && common?.mask?.length) && /* @__PURE__ */ React.createElement("div", null, t("maskConflictHelp"))), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: !!row.time, onChange: (e) => patch({ time: e.target.checked ? { zone: "UTC", input: "", clock: null } : null }) }), t("autoClock")), row.time && /* @__PURE__ */ React.createElement(ClockFields, { t, data: row.time, change: (time) => patch({ time }) }), /* @__PURE__ */ React.createElement("label", null, t("blockedTools"), /* @__PURE__ */ React.createElement("input", { value: row.names, autoComplete: "off", placeholder: t("blockedHint"), onChange: (e) => patch({ names: e.target.value }) }))), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { active: true, disabled: scope === void 0 || busy || !draft || stale || !state.writable || !!(row.time && !row.time.clock), onClick: apply }, t("workApply")), draft && /* @__PURE__ */ React.createElement(Button, { disabled: busy, onClick: () => record2(null) }, t("cancel")), /* @__PURE__ */ React.createElement("span", { role: "status" }, t(scope === void 0 ? "noWorkspace" : stale ? "workConflict" : !state.writable ? "readOnly" : notice || (draft ? "dirty" : "workReady")))));
+      }), !!(row.mask.length || local2 && common?.mask?.length) && /* @__PURE__ */ React.createElement("div", null, t("maskConflictHelp"))), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: !!row.time, onChange: (e) => patch({ time: e.target.checked ? { zone: "UTC", input: "", clock: null } : null }) }), t("autoClock")), local2 && common?.clock && !row.time && /* @__PURE__ */ React.createElement("span", null, t("inheritsClock")), row.time && /* @__PURE__ */ React.createElement(ClockFields, { t, data: row.time, change: (time) => patch({ time }) })), /* @__PURE__ */ React.createElement("fieldset", { disabled: !state.writable || busy || stale || scope === void 0 }, /* @__PURE__ */ React.createElement("legend", null, t("accessTools")), /* @__PURE__ */ React.createElement(Permissions, { key: scope, ...{ t, row, local: local2, patch, copy }, parent: common }), /* @__PURE__ */ React.createElement("label", null, t("blockedTools"), /* @__PURE__ */ React.createElement("input", { value: row.names, "aria-invalid": badNames, autoComplete: "off", placeholder: t("blockedHint"), onChange: (e) => patch({ names: e.target.value }) })), badNames && /* @__PURE__ */ React.createElement("span", { role: "status" }, t("toolNameHint"))), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement("b", null, label), /* @__PURE__ */ React.createElement(Button, { active: true, disabled: !canApply, onClick: apply }, t("workApply")), draft && /* @__PURE__ */ React.createElement(Button, { disabled: busy, onClick: () => record2(null) }, t("cancel")), /* @__PURE__ */ React.createElement("span", { role: "status" }, t(scope === void 0 ? "noWorkspace" : stale ? "workConflict" : !state.writable ? "readOnly" : notice || (draft ? "dirty" : "workReady")))));
     }
     return { Instructions, WorkPanel, ClockFields, useClock };
   }
@@ -1060,7 +1193,7 @@
       "importTarget": "导入目标",
       "replaceTemplate": "生成模板将覆盖输入框中的内容，确定继续？",
       "coverage": "实际保护范围",
-      "coverageOff": "文件拦截、系统伪装、模型外发拦截均未接入。可手动替换一段文本中的指定内容。",
+      "coverageOff": "本页用于演练和手动替换。真实工具限制与身份掩盖请在「工作配置」中设置。模型外发拦截尚未接入。",
       "maskTitle": "本地文本脱敏",
       "maskHelp": "按原文精确替换，区分大小写。请勿粘贴密钥。",
       "maskInput": "待处理文本（最多 16,384 个字符）",
@@ -1088,7 +1221,7 @@
       "badTableShape": "请在「高级 JSON 编辑」中检查数组格式、字段名和可见内容，最多可填 32 个字段。",
       "workSettings": "工作配置",
       "agentGlobal": "Agent 全局",
-      "agentParams": "允许 Agent 读取的模拟参数",
+      "agentParams": "模拟参数与结果掩盖",
       "addParam": "添加静态参数",
       "autoClock": "模拟时间 · 自动走时",
       "startTime": "起始时间",
@@ -1096,7 +1229,7 @@
       "blockedTools": "禁用工具",
       "blockedHint": "完整工具名，多个用逗号分隔",
       "workApply": "应用配置",
-      "workConfirm": "应用到所选范围？已填写的模拟值将保存到宿主配置，Agent 可通过工具读取。",
+      "workConfirm": "应用到所选范围？新调用将使用确认后的权限。模拟值保存在宿主配置中，Agent 可按权限读取。",
       "workFailed": "未能应用，请检查配置后重试。",
       "workSaved": "已应用",
       "workConflict": "配置已改变，请取消本次编辑后重试。",
@@ -1112,18 +1245,51 @@
       "guideScope": "选择「Agent 全局」或「当前工作区设置」。修改后点「应用配置」并确认。工作区可以覆盖同名参数，不能取消全局掩盖和禁用名单。",
       "guideValues": "添加静态参数并填入虚构值，请勿填写密钥。privacy_guard_read 可以核对 computer、user 或 home 的配置值，不能证明其他工具已掩盖。",
       "guideTest": "仅在允许显示原值的测试环境验证。在工作区添加「计算机名」，填入 DEMO-PC，勾选掩盖并应用。让 Agent 用本地 bash 执行 hostname，检查新结果是否为 DEMO-PC。",
-      "guideClock": "勾选模拟时间，选择时区和起始时间。通过 privacy_guard_read 读取 clock 可看到时间递增。停用时取消勾选并重新应用。",
+      "guideClock": "勾选模拟时间，选择时区和起始时间。通过 privacy_guard_read 读取 clock 可查看时间递增。取消工作区时钟会恢复继承，彻底停用需同时取消全局时钟并应用。",
       "guideDisable": "禁用工具时填写完整注册名，用逗号分隔。撤销掩盖或禁用时，回到开启它的范围，取消勾选或移除名称，再应用。已产生的记录不会被改写。",
-      "guideLimits": "只处理下列本地 Agent 工具的文本结果。命令输入、图片、远程执行、文件原文和网络请求不在范围内。替换后的路径可能无法直接打开。盾牌中的权限表和授权仅供演练。",
+      "guideLimits": "身份掩盖只处理下列本地工具的文本结果，不覆盖命令输入、图片、远程执行、文件原文和网络请求。替换后的路径可能无法打开。执行权限请展开「查看工具对应关系」。",
       "maskHeading": "工具结果掩盖",
       "maskOpt": "掩盖",
       "maskGlobal": "全局已开启",
       "maskHint": "先添加计算机名、用户名或用户目录。勾选后，插件在本机比对对应真实值，将结果中的匹配内容替换为填写的值。",
       "maskConflictHelp": "替代值请避开原值。无法安全替换时会拒绝调用或隐藏结果，已执行的操作无法撤销。",
       "maskConfirm": "已勾选掩盖项。插件会按需读取所选本机身份用于匹配，不把原值写入配置。",
-      "maskTools": "覆盖的本地工具",
+      "maskTools": "支持身份掩盖的本地工具",
       "workInvalid": "已保存的工作配置无效。为避免覆盖，已停止编辑。请检查宿主中的插件配置。",
-      "maskKeepLocal": "全局关闭后仍在本区掩盖"
+      "maskKeepLocal": "全局关闭后仍在本区掩盖",
+      "fileList": "文件枚举与属性",
+      "fileRead": "文件内容读取",
+      "fileWrite": "文件写入与删除",
+      "commandRun": "命令执行",
+      "programRun": "程序执行",
+      "liveHeading": "工具执行权限",
+      "accessHost": "沿用宿主",
+      "accessChosen": "本层设置",
+      "accessAfter": "合并规则",
+      "accessItem": "资源操作",
+      "accessHint": "仅限制下列工具名。询问只批准一次，无法审批时拒绝。拒绝优先。搜索同时受文件枚举和读取限制，展开工具对应关系可核对每项结果。",
+      "accessScope": "文件规则覆盖这些工具访问的所有路径。命令和程序可以自行读写文件，须分别限制。拒绝程序执行可能停用全部编程工具。",
+      "accessParams": "模拟参数读取",
+      "accessNames": "查看工具对应关系",
+      "accessParamHint": "仅限制 privacy_guard_read。掩盖后的工具结果另由「工具结果掩盖」控制。",
+      "accessCopy": "从已保存的演练复制限制",
+      "accessCopyNote": "复制本范围已保存的演练限制（含继承项）？普通文件的规则将覆盖列出的文件工具访问的所有路径。参数规则仅用于模拟参数读取。仍需应用配置才生效。",
+      "accessEmpty": "没有可新增的询问或拒绝规则。",
+      "accessFailed": "无法读取已保存的演练，请检查并重新保存演练草稿。",
+      "accessDiff": "本层权限与掩盖变更",
+      "accessTools": "工具与执行权限",
+      "accessGuide": "在「工具执行权限」中设置询问或拒绝，应用后对新调用生效。工作区可收紧全局规则。恢复时在原范围选择「沿用宿主」或「继承」并重新应用。",
+      "accessCheck": "在测试工作区添加虚构计算机名并应用。让 Agent 用 privacy_guard_read 读取 computer，确认返回填写的值。再将该参数设为拒绝并应用，同样调用应显示 Blocked by the Agent tool policy。恢复原规则并应用，再确认可以读取。",
+      "accessSource": "复制只读取已保存的演练，忽略允许、临时授权、外发和自定义资源。演练日后修改不会自动同步。",
+      "accessBlockInfo": "禁用名单优先拒绝",
+      "accessPreview": "逐项预览（含禁用名单和交叉规则）",
+      "parameterHint": "请填写可见的单行模拟值，或移除空项",
+      "toolNameHint": "最多填写 128 个工具名，每个不超过 128 个字符。仅限英文字母、数字和 _ . : -，不支持通配符。",
+      "clockRequired": "请填写起始时间，或取消模拟时间。",
+      "invalidInherited": "继承的参数无效。请在「Agent 全局」修改或移除该参数。",
+      "inheritsClock": "当前沿用全局模拟时间。若要停用，请在「Agent 全局」取消勾选并应用。",
+      "protectionRemoved": "本层撤销",
+      "protectionAdded": "本层新增"
     },
     "en": {
       "all": "All categories",
@@ -1416,7 +1582,7 @@
       "importTarget": "Import destination",
       "replaceTemplate": "Replace the current input with the generated template?",
       "coverage": "Protection coverage",
-      "coverageOff": "File blocking, system masking and model transfer blocking are unavailable. You can replace a literal in pasted text.",
+      "coverageOff": "This page is for simulation and manual masking. Configure live tool restrictions and identity masking in Agent settings. Model traffic is not intercepted.",
       "maskTitle": "Mask text locally",
       "maskHelp": "Case-sensitive literal replacement. Do not paste secrets.",
       "maskInput": "Input text (up to 16,384 characters)",
@@ -1444,7 +1610,7 @@
       "badTableShape": "In “Edit JSON”, check the array, field names and views. Use up to 32 fields.",
       "workSettings": "Agent settings",
       "agentGlobal": "All Agents",
-      "agentParams": "Simulated values shared with the Agent",
+      "agentParams": "Simulated parameters and masking",
       "addParam": "Add a static value",
       "autoClock": "Simulated clock · advances automatically",
       "startTime": "Start time",
@@ -1452,7 +1618,7 @@
       "blockedTools": "Blocked tools",
       "blockedHint": "Exact tool names, separated by commas",
       "workApply": "Apply settings",
-      "workConfirm": "Apply to this scope? Values will be stored in host settings and available to the Agent through a tool.",
+      "workConfirm": "Apply to this scope? New calls will follow the confirmed permissions. Simulated values are saved in host settings and may be read with permission.",
       "workFailed": "Could not apply settings. Check the values and retry.",
       "workSaved": "Applied",
       "workConflict": "Settings changed. Cancel edits and try again.",
@@ -1468,23 +1634,56 @@
       "guideScope": "Choose General or Workspace, then apply and confirm. A workspace can override values but cannot turn off global masking or unblock global tools.",
       "guideValues": "Add fictional values only. Never enter secrets. Read computer, user or home with privacy_guard_read to check the configuration. This does not test masking in other tools.",
       "guideTest": "Test only where revealing the original name is safe. Set computer to DEMO-PC in a workspace, check masking and apply. Ask the Agent to run hostname via local bash and check the new result for DEMO-PC.",
-      "guideClock": "Enable the simulated clock and select a time zone and start time. Read clock via privacy_guard_read to check that it advances. Uncheck and apply to disable.",
+      "guideClock": "Enable the clock and select a zone and start time. Read clock via privacy_guard_read to check that time advances. Clearing a workspace clock restores inheritance. Also disable the global clock and apply to stop simulation.",
       "guideDisable": "Block tools by exact registered names separated by commas. To undo masking or a block, clear the checkbox or remove the name in its original scope and apply again. Existing records do not change.",
-      "guideLimits": "Only text results of the following local Agent tools are covered. Inputs, images, remote calls, source files and network traffic are outside scope. Replaced paths may no longer open. Shield rules and grants are simulations.",
+      "guideLimits": "Identity masking only covers text results of the local tools below. Inputs, images, remote execution, source files and network traffic are excluded. Replaced paths may not open. Expand View tool mappings for execution permissions.",
       "maskHeading": "Mask tool results",
       "maskOpt": "Mask",
       "maskGlobal": "Enabled globally",
       "maskHint": "Add a computer name, username or home directory. For checked fields the plugin matches local identities and substitutes your values in results.",
       "maskConflictHelp": "Avoid including real names in aliases. Unsafe replacements stop the call or withhold the result. Completed actions cannot be undone.",
       "maskConfirm": "For enabled masks the plugin will read local identities as needed for matching. Originals are not copied into settings.",
-      "maskTools": "Covered local tools",
+      "maskTools": "Local tools with identity masking",
       "workInvalid": "Saved settings are invalid. Editing is paused to prevent data loss. Check this plugin’s host settings.",
-      "maskKeepLocal": "Keep masking here if global masking is turned off"
+      "maskKeepLocal": "Keep masking here if global masking is turned off",
+      "fileList": "List files and metadata",
+      "fileRead": "Read file contents",
+      "fileWrite": "Write or delete files",
+      "commandRun": "Run shell commands",
+      "programRun": "Run programs",
+      "liveHeading": "Tool permissions",
+      "accessHost": "Host policy",
+      "accessChosen": "This scope",
+      "accessAfter": "Combined rule",
+      "accessItem": "Action",
+      "accessHint": "Only listed names are covered. Ask requires a one-time approval. Denial or unavailable approval blocks the call. Search checks both listing and reading. Expand tool mappings to review each result.",
+      "accessScope": "File rules cover every path used by the listed tools. Shell commands and programs can access files independently. Blocking programs may disable all coding tools.",
+      "accessParams": "Read simulated parameters",
+      "accessNames": "View tool mappings",
+      "accessParamHint": "Only applies to privacy_guard_read. Masking in other tool results is configured separately.",
+      "accessCopy": "Copy saved simulation restrictions",
+      "accessCopyNote": "Copy saved restrictions including inherited decisions? Workspace file rules will cover every path used by listed file tools. Parameter rules only affect simulated reads. Review and apply to activate.",
+      "accessEmpty": "No new Ask or Deny rules to copy.",
+      "accessFailed": "Cannot read saved simulation rules. Check and save the simulation again.",
+      "accessDiff": "Permission and masking changes in this scope",
+      "accessTools": "Tools and permissions",
+      "accessGuide": "Set Ask or Deny in Tool permissions and apply to new calls. Workspaces can tighten global rules. To undo, select Host policy or Inherit at the original scope and apply again.",
+      "accessCheck": "Apply a fictional computer name in a test workspace. Read computer via privacy_guard_read and confirm the value. Set the parameter to Deny, apply and repeat. Look for “Blocked by the Agent tool policy”. Restore the previous rule, apply and verify the read again.",
+      "accessSource": "Copy uses saved simulations only. Allow rules, temporary grants, transfers and custom resources are skipped. Later simulation changes do not sync.",
+      "accessBlockInfo": "Blocked by name first",
+      "accessPreview": "By tool, including name blocks and overlapping rules",
+      "parameterHint": "Enter visible, single-line values or remove empty fields",
+      "toolNameHint": "Use up to 128 tool names of 1–128 characters. Use letters A–Z, digits and _ . : - only. Wildcards are unsupported.",
+      "clockRequired": "Enter a start time or turn off the simulated clock.",
+      "invalidInherited": "Invalid inherited value. Edit or remove it in Agent global settings.",
+      "inheritsClock": "The global simulated clock is still active. Uncheck it in Agent global settings and apply to turn it off.",
+      "protectionRemoved": "Remove in this scope",
+      "protectionAdded": "Add in this scope"
     }
   };
 
   // src/style.css
-  var style_default = ".pg-dialog,.pg-root {color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-module-platform,Canvas);text-align:start;font:normal 13px/1.55 system-ui,sans-serif;white-space:normal}\n.pg-dialog{width:min(1160px,95vw);max-height:90dvh;margin:auto;padding:0;border:1px solid var(--dsw-alias-border-l3,GrayText);border-radius:18px;overflow:auto}\n.pg-dialog::backdrop{background:color-mix(in srgb,CanvasText 24%,transparent)}\n.pg-root{--edge:var(--dsw-alias-border-l3,GrayText);--brand:var(--dsw-alias-brand-primary,Highlight);--soft:var(--dsw-alias-interactive-bg-hover,ButtonFace);container-type:inline-size;min-width:0;padding:16px;border-radius:14px}\n.pg-root *{box-sizing:border-box}.pg-root strong{font-weight:650}.pg-root p,.pg-root small,.pg-root th{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}.pg-root p{margin:6px 0 12px}\n.pg-root .pg-line,.pg-root label{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.pg-root .pg-line{margin:9px 0}.pg-root .pg-head{margin-top:0;gap:12px}.pg-head strong{font-size:18px}.pg-head b,.pg-root td[data-state=allow]{color:var(--brand)}.pg-root .pg-head .pg-btn{display:inline-flex;align-items:center;gap:9px;margin-inline-start:auto;white-space:nowrap}\n.pg-head .pg-btn span{font-size:19px;line-height:1}\n.pg-root .pg-body{min-width:0}\n@media (min-height:420px){\n  .pg-dialog .pg-root{display:flex;flex-direction:column;box-sizing:border-box;max-height:inherit;padding:0}\n  .pg-dialog .pg-head{flex:none;margin:0;padding:12px 16px;border-bottom:1px solid var(--edge)}\n  .pg-dialog .pg-body{min-height:0;overflow:auto;padding:12px 16px 16px}\n}\n.pg-grow{flex:1}\n.pg-root input:not([type=checkbox]),.pg-root select,.pg-root textarea,.pg-root .pg-btn{font:inherit;color:inherit;min-height:32px;background:transparent;border:1px solid var(--edge);border-radius:8px;padding:4px 9px;max-width:100%}\n.pg-root input[type=checkbox]{accent-color:var(--brand);width:15px;height:15px;margin:0}.pg-root select option{background:var(--dsw-alias-bg-module-platform,Canvas)}.pg-root .pg-btn,.pg-root select,.pg-root tr{cursor:pointer}.pg-root :disabled{opacity:.52;cursor:default}\n.pg-root .pg-btn:hover:not(:disabled),.pg-root tbody tr:hover,.pg-root tr[data-selected=true]{background:var(--soft)}.pg-root button.pg-active:not(:disabled){background:var(--brand);border-color:var(--brand);color:var(--dsw-alias-label-primary-foreground,HighlightText)}.pg-root :focus-visible{outline:2px solid var(--brand);outline-offset:1px}\n.pg-root .pg-review{border-inline-start:3px solid var(--brand);padding-inline-start:12px;margin-block:12px;min-width:0}\n.pg-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(335px,34%);gap:14px}.pg-scroll,.pg-root aside,.pg-root .pg-box{border:1px solid var(--edge);border-radius:12px;min-width:0}.pg-root aside,.pg-root .pg-box{padding:12px;overflow-wrap:anywhere}.pg-scroll{overflow:auto;scroll-padding-block-start:42px}\n.pg-root .pg-resource-title{margin-block:0 8px;min-height:20px}\n/* The editor sets the grid row height. The resource table scrolls inside it. */\n@container (width > 890px){\n  .pg-layout>.pg-scroll{contain:size;align-self:stretch;min-height:0}\n  .pg-layout>.pg-scroll:only-child{grid-column:1/-1;contain:none}\n}\n.pg-root table{border-collapse:separate;border-spacing:0;width:100%;font:inherit}.pg-root td,.pg-root th{border-bottom:1px solid var(--edge);text-align:start;padding:8px 7px;white-space:nowrap}.pg-root th{position:sticky;top:0;background:var(--dsw-alias-bg-module-platform,Canvas);z-index:1}.pg-root td label{display:inline-flex;vertical-align:middle}.pg-root button.pg-name{border:0;min-height:26px;text-align:start;max-width:200px;white-space:normal;overflow-wrap:anywhere}.pg-root tr[data-selected=true] .pg-name{font-weight:650;color:var(--brand)}\n.pg-root .pg-guide{padding:0 12px}.pg-guide summary{font-weight:600;color:var(--brand)}.pg-guide dl{margin:6px 0 12px}.pg-guide dl>div{display:grid;grid-template-columns:minmax(78px,22%) 1fr;gap:8px;padding:4px 0}.pg-guide dd{margin:0;color:var(--dsw-alias-label-secondary,CanvasText)}\n.pg-root td[data-state=unset],.pg-root .pg-columns{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}.pg-root .pg-columns span:last-child{text-align:end}\n.pg-root .pg-setting{border-top:1px solid var(--edge);padding:7px 0}.pg-setting small{display:block;margin-top:3px}.pg-root .pg-rule{display:grid;align-items:center;grid-template-columns:1fr minmax(105px,2.3fr) 1fr;gap:5px}.pg-root .pg-rule select{min-width:0;width:100%}.pg-rule b{text-align:end;font-size:12px}.pg-root fieldset{margin:10px 0;border:1px solid var(--edge);border-radius:9px;display:flex;flex-wrap:wrap;gap:9px;min-width:0}.pg-root legend{padding:0 4px}.pg-root textarea{display:block;width:100%;resize:vertical}.pg-root pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:var(--soft);border-radius:8px;padding:9px;margin:7px 0}\n@container (max-width:890px){.pg-layout{grid-template-columns:minmax(0,1fr)}.pg-scroll{max-height:29vh}.pg-root .pg-head strong{font-size:16px}}\n.pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}\n.pg-root .pg-example{margin-block:10px;border-inline-start:3px solid var(--brand)}\n.pg-root .pg-excerpts>div{flex:1 0 100%;min-width:0;max-height:22vh;overflow:auto}\n.pg-root .pg-excerpts .pg-range{flex:1 1 100%;min-width:0;flex-wrap:wrap;cursor:text}\n.pg-root .pg-range textarea{flex:1 1 160px;min-width:0}\n.pg-root .pg-excerpts label{align-items:baseline;flex-wrap:nowrap;padding:4px;cursor:pointer}\n.pg-root .pg-excerpts label:hover{background:var(--soft)}.pg-root .pg-excerpts input{flex-shrink:0}\n.pg-root .pg-excerpts span{white-space:pre-wrap;overflow-wrap:anywhere}.pg-grants select{max-width:100%}\n.pg-root .pg-mask-fields label{flex:1 1 220px;min-width:0}\n.pg-root .pg-work{max-width:840px;margin-inline:auto;overflow-wrap:anywhere}\n.pg-work strong{font-size:16px}.pg-root .pg-work fieldset,.pg-root .pg-clock{display:grid;gap:14px;padding:14px}\n.pg-root .pg-work label:not(:has(input[type=checkbox])),.pg-root .pg-clock label{display:grid;grid-template-columns:minmax(95px,26%) minmax(0,1fr);align-items:center;min-width:0}\n.pg-work input:not([type=checkbox]),.pg-clock select,.pg-clock input{width:100%;min-width:0}\n.pg-root .pg-clock{background:var(--soft);border-radius:9px;min-width:0;gap:9px}\n.pg-root .pg-time{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}\n.pg-root .pg-value{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}\n.pg-root .pg-lab{margin-top:16px;border-top:1px solid var(--edge);padding-block-start:4px}\n.pg-root .pg-guide[open]{flex:1 1 100%}.pg-root .pg-guide summary{margin-block:5px}\n@container (max-width:550px){.pg-root .pg-work label:not(:has(input[type=checkbox])),.pg-root .pg-clock label{grid-template-columns:minmax(0,1fr)}.pg-root .pg-clock{padding:8px}}\n.pg-root .pg-head .pg-btn + .pg-btn{margin-inline-start:0}\n.pg-inherited dl>div{display:grid;grid-template-columns:minmax(90px,26%) 1fr;gap:8px;margin-block:5px}\n.pg-inherited dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}\n.pg-root .pg-work fieldset{grid-template-columns:minmax(0,1fr)}\n.pg-root .pg-instructions{max-width:840px;margin:0 auto 12px;overflow-wrap:anywhere}\n.pg-root .pg-instructions summary{font-weight:650;color:var(--brand)}\n.pg-root .pg-instructions li,.pg-root .pg-instructions div{margin-block:7px}\n.pg-root .pg-masking{display:grid;gap:6px;padding:12px;background:var(--soft);border-radius:9px}\n.pg-root .pg-masking .pg-line{margin:0}\n";
+  var style_default = ".pg-dialog,.pg-root {color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-module-platform,Canvas);text-align:start;font:normal 13px/1.55 system-ui,sans-serif;white-space:normal}\n.pg-dialog{width:min(1160px,95vw);max-height:90dvh;margin:auto;padding:0;border:1px solid var(--dsw-alias-border-l3,GrayText);border-radius:18px;overflow:auto}\n.pg-dialog::backdrop{background:color-mix(in srgb,CanvasText 24%,transparent)}\n.pg-root{--edge:var(--dsw-alias-border-l3,GrayText);--brand:var(--dsw-alias-brand-primary,Highlight);--soft:var(--dsw-alias-interactive-bg-hover,ButtonFace);container-type:inline-size;min-width:0;padding:16px;border-radius:14px}\n.pg-root *{box-sizing:border-box}.pg-root strong{font-weight:650}.pg-root p,.pg-root small,.pg-root th{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}.pg-root p{margin:6px 0 12px}\n.pg-root .pg-line,.pg-root label{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.pg-root .pg-line{margin:9px 0}.pg-root .pg-head{margin-top:0;gap:12px}.pg-head strong{font-size:18px}.pg-head b,.pg-root td[data-state=allow]{color:var(--brand)}.pg-root .pg-head .pg-btn{display:inline-flex;align-items:center;gap:9px;margin-inline-start:auto;white-space:nowrap}\n.pg-head .pg-btn span{font-size:19px;line-height:1}\n.pg-root .pg-body{min-width:0}\n@media (min-height:420px){\n  .pg-dialog .pg-root{display:flex;flex-direction:column;box-sizing:border-box;max-height:inherit;padding:0}\n  .pg-dialog .pg-head{flex:none;margin:0;padding:12px 16px;border-bottom:1px solid var(--edge)}\n  .pg-dialog .pg-body{min-height:0;overflow:auto;padding:12px 16px 16px}\n}\n.pg-grow{flex:1}\n.pg-root input:not([type=checkbox]),.pg-root select,.pg-root textarea,.pg-root .pg-btn{font:inherit;color:inherit;min-height:32px;background:transparent;border:1px solid var(--edge);border-radius:8px;padding:4px 9px;max-width:100%}\n.pg-root input[type=checkbox]{accent-color:var(--brand);width:15px;height:15px;margin:0}.pg-root select option{background:var(--dsw-alias-bg-module-platform,Canvas)}.pg-root .pg-btn,.pg-root select,.pg-root tr{cursor:pointer}.pg-root :disabled{opacity:.52;cursor:default}\n.pg-root .pg-btn:hover:not(:disabled),.pg-root tbody tr:hover,.pg-root tr[data-selected=true]{background:var(--soft)}.pg-root button.pg-active:not(:disabled){background:var(--brand);border-color:var(--brand);color:var(--dsw-alias-label-primary-foreground,HighlightText)}.pg-root :focus-visible{outline:2px solid var(--brand);outline-offset:1px}\n.pg-root .pg-review{border-inline-start:3px solid var(--brand);padding-inline-start:12px;margin-block:12px;min-width:0}\n.pg-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(335px,34%);gap:14px}.pg-scroll,.pg-root aside,.pg-root .pg-box{border:1px solid var(--edge);border-radius:12px;min-width:0}.pg-root aside,.pg-root .pg-box{padding:12px;overflow-wrap:anywhere}.pg-scroll{overflow:auto;scroll-padding-block-start:42px}\n.pg-root .pg-resource-title{margin-block:0 8px;min-height:20px}\n/* The editor sets the grid row height. The resource table scrolls inside it. */\n@container (width > 890px){\n  .pg-layout>.pg-scroll{contain:size;align-self:stretch;min-height:0}\n  .pg-layout>.pg-scroll:only-child{grid-column:1/-1;contain:none}\n}\n.pg-root table{border-collapse:separate;border-spacing:0;width:100%;font:inherit}.pg-root td,.pg-root th{border-bottom:1px solid var(--edge);text-align:start;padding:8px 7px;white-space:nowrap}.pg-root th{position:sticky;top:0;background:var(--dsw-alias-bg-module-platform,Canvas);z-index:1}.pg-root td label{display:inline-flex;vertical-align:middle}.pg-root button.pg-name{border:0;min-height:26px;text-align:start;max-width:200px;white-space:normal;overflow-wrap:anywhere}.pg-root tr[data-selected=true] .pg-name{font-weight:650;color:var(--brand)}\n.pg-root .pg-guide{padding:0 12px}.pg-guide summary{font-weight:600;color:var(--brand)}.pg-guide dl{margin:6px 0 12px}.pg-guide dl>div{display:grid;grid-template-columns:minmax(78px,22%) 1fr;gap:8px;padding:4px 0}.pg-guide dd{margin:0;color:var(--dsw-alias-label-secondary,CanvasText)}\n.pg-root td[data-state=unset],.pg-root .pg-columns{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}.pg-root .pg-columns span:last-child{text-align:end}\n.pg-root .pg-setting{border-top:1px solid var(--edge);padding:7px 0}.pg-setting small{display:block;margin-top:3px}.pg-root .pg-rule{display:grid;align-items:center;grid-template-columns:1fr minmax(105px,2.3fr) 1fr;gap:5px}.pg-root .pg-rule select{min-width:0;width:100%}.pg-rule b{text-align:end;font-size:12px}.pg-root fieldset{margin:10px 0;border:1px solid var(--edge);border-radius:9px;display:flex;flex-wrap:wrap;gap:9px;min-width:0}.pg-root legend{padding:0 4px}.pg-root textarea{display:block;width:100%;resize:vertical}.pg-root pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:var(--soft);border-radius:8px;padding:9px;margin:7px 0}\n@container (max-width:890px){.pg-layout{grid-template-columns:minmax(0,1fr)}.pg-scroll{max-height:29vh}.pg-root .pg-head strong{font-size:16px}}\n.pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}\n.pg-root .pg-example{margin-block:10px;border-inline-start:3px solid var(--brand)}\n.pg-root .pg-excerpts>div{flex:1 0 100%;min-width:0;max-height:22vh;overflow:auto}\n.pg-root .pg-excerpts .pg-range{flex:1 1 100%;min-width:0;flex-wrap:wrap;cursor:text}\n.pg-root .pg-range textarea{flex:1 1 160px;min-width:0}\n.pg-root .pg-excerpts label{align-items:baseline;flex-wrap:nowrap;padding:4px;cursor:pointer}\n.pg-root .pg-excerpts label:hover{background:var(--soft)}.pg-root .pg-excerpts input{flex-shrink:0}\n.pg-root .pg-excerpts span{white-space:pre-wrap;overflow-wrap:anywhere}.pg-grants select{max-width:100%}\n.pg-root .pg-mask-fields label{flex:1 1 220px;min-width:0}\n.pg-root .pg-work{max-width:840px;margin-inline:auto;overflow-wrap:anywhere}\n.pg-work strong{font-size:16px}.pg-root .pg-work fieldset,.pg-root .pg-clock{display:grid;gap:14px;padding:14px}\n.pg-root .pg-work label:not(:has(input[type=checkbox])),.pg-root .pg-clock label{display:grid;grid-template-columns:minmax(95px,26%) minmax(0,1fr);align-items:center;min-width:0}\n.pg-work input:not([type=checkbox]),.pg-clock select,.pg-clock input{width:100%;min-width:0}\n.pg-root .pg-clock{background:var(--soft);border-radius:9px;min-width:0;gap:9px}\n.pg-root .pg-time{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}\n.pg-root .pg-value{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}\n.pg-root .pg-lab{margin-top:16px;border-top:1px solid var(--edge);padding-block-start:4px}\n.pg-root .pg-guide[open]{flex:1 1 100%}.pg-root .pg-guide summary{margin-block:5px}\n@container (max-width:550px){.pg-root .pg-work label:not(:has(input[type=checkbox])),.pg-root .pg-clock label{grid-template-columns:minmax(0,1fr)}.pg-root .pg-clock{padding:8px}}\n.pg-root .pg-head .pg-btn + .pg-btn{margin-inline-start:0}\n.pg-inherited dl>div{display:grid;grid-template-columns:minmax(90px,26%) 1fr;gap:8px;margin-block:5px}\n.pg-inherited dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}\n.pg-root .pg-work fieldset{grid-template-columns:minmax(0,1fr)}\n.pg-root .pg-instructions{max-width:840px;margin:0 auto 12px;overflow-wrap:anywhere}\n.pg-root .pg-instructions summary{font-weight:650;color:var(--brand)}\n.pg-root .pg-instructions li,.pg-root .pg-instructions div{margin-block:7px}\n.pg-root .pg-masking{display:grid;gap:6px;padding:12px;background:var(--soft);border-radius:9px}\n.pg-root .pg-masking .pg-line{margin:0}\n.pg-root .pg-access{display:grid;gap:10px;min-width:0;overflow-wrap:anywhere}\n.pg-root .pg-access details[open]>summary{margin-bottom:8px}\n.pg-root .pg-access .pg-matrix{min-width:0;margin-block:4px}\n.pg-root .pg-work .pg-access .pg-permission{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(100px,1fr) minmax(0,1fr);align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--edge)}\n.pg-root .pg-permission select{width:100%;min-width:0}\n.pg-root .pg-permission.pg-columns{font-weight:600}\n@container (max-width:460px){.pg-root .pg-work .pg-access .pg-permission{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}.pg-root .pg-permission>span:first-child{grid-column:1/-1;font-weight:600}.pg-root .pg-permission.pg-columns>span:first-child{display:none}}\n.pg-root .pg-by-tool{display:grid;gap:5px;padding:10px;margin-block-start:8px;border-radius:9px;background:var(--soft)}\n.pg-root .pg-by-tool>div{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}\n.pg-root .pg-permission .pg-after{text-align:end}\n";
 
   // src/client.jsx
   var id = "dsh-privacy-guard";
@@ -1494,6 +1693,8 @@
     { name: "amount", type: "number", view: "MOCK", value: 1200, share: false },
     { name: "token", type: "text", view: "HIDDEN" }
   ], null, 2);
+  var draftKey = (scope) => scope ? globalKey + ":" + encodeURIComponent(scope) : globalKey;
+  var loadSaved = (scope) => load(draftKey(scope));
   function load(key) {
     let target = globalKey;
     try {
@@ -1762,7 +1963,7 @@
       function Center({ t, space, onClose, modal, openSettings, session, renderFactorySlot, editors, scopeKey, spaces }) {
         const diff = useRef(null);
         const [revision, bump] = useState(0);
-        const keyFor = (tab2) => tab2 === "global" ? globalKey : globalKey + ":" + encodeURIComponent(space.workspaceId);
+        const keyFor = (tab2) => draftKey(tab2 === "global" ? "" : space.workspaceId);
         const [initial] = useState(() => resumeEditor(editors, scopeKey, (k) => load(keyFor(k))));
         const [tab, switchTab] = useState(initial.tab);
         const local2 = tab !== "global";
@@ -1832,7 +2033,7 @@
           onClose();
           return true;
         };
-        const header = /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.9"), /* @__PURE__ */ React.createElement("b", null, t("notice")), modal && openSettings && /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+        const header = /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.10"), /* @__PURE__ */ React.createElement("b", null, t("notice")), modal && openSettings && /* @__PURE__ */ React.createElement(Button, { onClick: () => {
           if (close()) openSettings();
         } }, t("workSettings")), onClose && /* @__PURE__ */ React.createElement(
           Button,
@@ -2050,7 +2251,7 @@
               spaces: Array.isArray(groups?.items) ? groups.items : []
             }
           );
-          return /* @__PURE__ */ React.createElement("div", { className: "pg-root" }, /* @__PURE__ */ React.createElement("style", null, style_default), !modal && /* @__PURE__ */ React.createElement(Instructions, { t }), !modal && (form ? /* @__PURE__ */ React.createElement(WorkPanel, { t, form, space }) : /* @__PURE__ */ React.createElement("p", null, t("workMissing"))), modal ? center : /* @__PURE__ */ React.createElement("details", { className: "pg-lab" }, /* @__PURE__ */ React.createElement("summary", null, t("lab")), center));
+          return /* @__PURE__ */ React.createElement("div", { className: "pg-root" }, /* @__PURE__ */ React.createElement("style", null, style_default), !modal && /* @__PURE__ */ React.createElement(Instructions, { t }), !modal && (form ? /* @__PURE__ */ React.createElement(WorkPanel, { t, form, space, loadSaved }) : /* @__PURE__ */ React.createElement("p", null, t("workMissing"))), modal ? center : /* @__PURE__ */ React.createElement("details", { className: "pg-lab" }, /* @__PURE__ */ React.createElement("summary", null, t("lab")), center));
         }
         function Launcher({ t, renderFactorySlot }) {
           const dialog = useRef(null);

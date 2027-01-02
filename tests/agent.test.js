@@ -1,7 +1,7 @@
 import { approvedClock, decide, execute, issue } from '../src/simulate.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {applyProfiles, clockText, emptyProfile, effectiveProfile, readParameter, readProfiles, saveProfile, startClock, staticKeys, wallTime, zones} from '../src/agent.js'
+import {validBlockedNames, applyProfiles, clockText, emptyProfile, effectiveProfile, readParameter, readProfiles, saveProfile, startClock, staticKeys, wallTime, zones} from '../src/agent.js'
 import {strings} from '../src/strings.js'
 
 test('settings and key labels are available in both languages', () => {
@@ -112,4 +112,21 @@ test('clock approval pins only the exact instant for the approved request', () =
     assert.equal(approvedClock(rule,q,null,[g]),null)
     assert.equal(approvedClock(rule,q,nextTime,[{...g,until:now}],now),nextTime)
   }
+})
+
+test('old filler aliases remain editable but are unavailable until corrected', () => {
+  const profile = {...emptyProfile(''),values:{user:'\u3164'},mask:['user']}
+  const [loaded] = readProfiles(JSON.stringify([profile]))
+  assert.equal(readParameter(loaded,'user'),null)
+  assert.throws(()=>saveProfile([],loaded))
+  const fixed = {...loaded,values:{user:'Guest'}}
+  assert.equal(readParameter(readProfiles(saveProfile([],fixed))[0],'user'),'Guest')
+})
+
+test('settings and host reject the same invalid tool names and preserve valid exact names', () => {
+  for (const names of [['*'],['bad/name'],['a'.repeat(129)],Array.from({length:129},(_,i)=>`n${i}`)]) {
+    assert.equal(validBlockedNames(names),false)
+    assert.throws(()=>saveProfile([],{...emptyProfile(''),blocked:names}))
+  }
+  assert.equal(validBlockedNames(['a'.repeat(128),'ops_a.b:c-d']),true)
 })

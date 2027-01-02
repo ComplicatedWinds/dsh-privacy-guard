@@ -1,3 +1,5 @@
+import { validParameterValue } from './agent.js'
+
 // Restricted to local, text-oriented Agent tools. Never rewrite arguments or files.
 export const coveredTools = ['bash','read','run_code','ops_bash','ops_inspect_local_file','ops_read_files','ops_glob','ops_grep']
 const withheld = 'Privacy Guard withheld the tool result. Check identity aliases or output format.'
@@ -9,6 +11,7 @@ function check(ok) { if (!ok) throw Error(withheld) }
 export function identityFilter(profile, source) {
   if (!profile.mask?.length) return null
   const pairs = new Map()
+  let home
   function add(from,to) {
     check(typeof from === 'string' && from.trim() && from.length <= 1024 && typeof to === 'string' && to.trim())
     const key = from.toLowerCase()
@@ -17,18 +20,28 @@ export function identityFilter(profile, source) {
   }
   for (const key of profile.mask) {
     const from = source[key](), to = profile.values[key]
+    check(validParameterValue(to))
     add(from,to)
     if (key === 'home') {
       check(!/^(?:[a-z]:)?[\\/]+$/i.test(from))
-      add(from.replaceAll('\\','/'),to)
+      home = from.replaceAll('\\','/')
+      add(home,to)
       add(from.replaceAll('/','\\'),to)
       add(from.replaceAll('/','\\').replaceAll('\\','\\\\'),JSON.stringify(to).slice(1,-1))
     }
   }
   const ordered = [...pairs.values()].sort((a,b) => b.from.length-a.from.length)
-  const pattern = new RegExp(ordered.map(x => `(${escaped(x.from)})`).join('|'),'giu')
+  // One separator per component. Doubled JSON backslashes keep their escaped alias.
+  const matchSource = from => from === home
+    ? from.split('/').map(escaped).join('[\\\\/]') : escaped(from)
+  const pattern = new RegExp(ordered.map(x => `(${matchSource(x.from)})`).join('|'),'giu')
   const residual = new RegExp(ordered.map(x => escaped(folded(x.from))).join('|'),'iu')
-  function clean(s) { check(!residual.test(folded(s))) }
+  const unify = s => s.replace(/[\\/]+/g,'/')
+  const homeResidual = home && new RegExp(escaped(unify(folded(home))),'iu')
+  function clean(s) {
+    const normalized = folded(s)
+    check(!residual.test(normalized) && !homeResidual?.test(unify(normalized)))
+  }
   for (const {to} of ordered) clean(to)
 
   // Bound traversal and expansion before constructing potentially large strings.
@@ -38,6 +51,34 @@ export function identityFilter(profile, source) {
       chars -= s.length
       check(chars >= 0)
       if (key) { clean(s); return s }
+      // Rewrite only string tokens in complete JSON. Re-serializing the parsed object would
+      // round numeric literals, remove duplicate fields and change whitespace.
+      if (/^\s*[[{"]/.test(s)) {
+        let valid = true
+        try { JSON.parse(s) } catch { valid = false }
+        if (valid) {
+          let offset = 0
+          const parts = []
+          for (const m of s.matchAll(/"(?:[^"\\]|\\.)*"/g)) {
+            check(--nodes >= 0)
+            const token = m[0], decoded = JSON.parse(token)
+            let after = m.index + token.length
+            while (/\s/.test(s[after])) after++
+            if (s[after] === ':') { clean(decoded); continue }
+            const value = replace(decoded)
+            if (value === decoded) continue
+            const encoded = JSON.stringify(value)
+            extra -= Math.max(0,encoded.length-token.length-Math.max(0,value.length-decoded.length))
+            check(extra >= 0)
+            parts.push(s.slice(offset,m.index),encoded)
+            offset = m.index + token.length
+          }
+          return offset ? parts.join('') + s.slice(offset) : s
+        }
+      }
+      return replace(s)
+    }
+    function replace(s) {
       const pieces = []
       let offset = 0
       for (const m of s.matchAll(pattern)) {
