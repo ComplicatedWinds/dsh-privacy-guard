@@ -1,7 +1,8 @@
+import { workComponents } from './work.jsx'
 import { registerEntries, registerReview, renderReview, reviewPrefix, workspaceTitle } from './compat.js'
 import { parseInput, numberEdit } from './input.js'
 import { editHistory, revise, ruleSource, togglePurpose, noSendDemo, visibleSelection, loadWorkspace, actions, modes, choices, uses, fields, blank, resources, validate, equal, change, resolve, template, importDraft, sessionScope } from './policy.js'
-import { maskText, numericText, sampleType, sampleView, lineSelection, remainingTime, execute, excerpts, outboundSample, decide, durations, sampleOf, issue, expire } from './simulate.js'
+import { approvedClock, maskText, numericText, sampleType, sampleView, lineSelection, remainingTime, execute, excerpts, outboundSample, decide, durations, sampleOf, issue, expire } from './simulate.js'
 import { workspaceSnapshot, workspaceRisks, rememberEditor, resumeEditor, expansions, decision, saveDraft } from './review.js'
 import { strings } from './strings.js'
 import css from './style.css' with { type: 'text' }
@@ -46,6 +47,7 @@ window.__ModuleLoader__.load({
     function Button({children, active, ...props}) {
       return <button type="button" className={active ? "pg-btn pg-active" : "pg-btn"} {...props}>{children}</button>
     }
+    const {WorkPanel,ClockFields,useClock} = workComponents(React,Button)
     function NumberField({t,value,change}) {
       // Preserve intermediate typing such as 1.0 and 1e- until blur.
       const [typing,setTyping] = useState(null)
@@ -105,12 +107,12 @@ window.__ModuleLoader__.load({
         <Button disabled={rows.length >= 32} onClick={() => save([...rows,{name:"",type:"text",view:"MOCK",value:"",share:false}])}>{t("addField")}</Button>
       </div>
     }
-    function Editor({t, item, parent, rule, result, patch, restore, mock, setMock, test, remove, local}) {
+    function Editor({t, item, parent, rule, result, patch, restore, mock, clockData, setMock, test, remove, local}) {
       const fixed = noSendDemo(item.id)
       const purposes = result.purposes ?? []
       return <aside>
-        <div className="pg-line"><strong>{nameOf(item,t)}</strong><small>{item.kind && t(item.kind)} {item.path}</small></div>
-        <p>{t((item.kind ? "custom" : item.id) + "Help")}</p>
+        <div className="pg-line pg-resource-title"><strong>{nameOf(item,t)}</strong><small>{item.kind && t(item.kind)} {item.path}</small></div>
+
         <div className="pg-rule pg-columns"><span>{t("fieldLabel")}</span><span>{t("currentValue")}</span><span>{t("effective")}</span></div>
         {["view", ...actions].map(k => {
           const disabled = k === "send" && (fixed || result.hard)
@@ -119,23 +121,23 @@ window.__ModuleLoader__.load({
               <Pick t={t} label={t(k)} disabled={disabled} options={k === "view" ? modes : choices} value={rule[k]}
                 empty={local ? t("inherit") + " · " + format(parent[k],t) : t("unset")} set={v => patch(k,v)}/>
               <b>{format(result[k],t)}</b></label>
-            <small>{t(k === "send" && fixed ? "noSendDemo" : k + "Help")}</small>
+            {k === "send" && fixed && <small>{t("noSendDemo")}</small>}
             {(k === "read" || k === "send") && !disabled && result[k] && result[k] !== "deny" && !result.view && <small>{t("needView")}</small>}
             {k === "send" && !disabled && result.send && result.send !== "deny" && !purposes.length && <small>{t("needsPurpose")}</small>}
-            {k === "view" && result.view && <small>{t(result.view)} · {t(result.view + "Help")}</small>}
+
           </div>
         })}
         {!fixed && <>
           <label><input type="checkbox" disabled={!!parent.hard} checked={!!result.hard} onChange={e => patch("hard",e.target.checked || undefined)}/>{t("hard")}</label>
-          <small>{t(parent.hard ? "blocked" : "hardHelp")}</small>
+          {parent.hard && <small>{t("blocked")}</small>}
           <fieldset disabled={!!result.hard}><legend>{t("purposes")} · {format(result.purposes,t)}</legend>
-            <small>{t(local && rule.purposes?.length === 0 ? "excludePurposes" : "purposesHelp")}</small>
+            {local && rule.purposes?.length === 0 && <small>{t("excludePurposes")}</small>}
             {uses.map(u => <label key={u} title={t(u+"Help")}><input type="checkbox" checked={purposes.includes(u)} onChange={e => patch("purposes",togglePurpose(purposes,parent.purposes,u,e.target.checked))}/>{t(u)}</label>)}
             {rule.purposes && <Button onClick={() => patch("purposes",undefined)}>{t(local ? "inherit" : "unsetPurpose")}</Button>}
           </fieldset>
         </>}
         {result.view === "MOCK" && <div className="pg-stack">{t("mock")}
-          {item.kind === "table" ? <>
+          {item.id === "clock" ? <ClockFields t={t} data={clockData} change={setMock}/> : item.kind === "table" ? <>
             <p>{t("tableHelp")}</p><SampleFields {...{t,mock,setMock}}/>
             <details><summary>{t("raw")}</summary><textarea aria-label={t("raw")} rows={10} maxLength={8192} value={mock} onChange={e => setMock(e.target.value)}/></details>
           </> : <textarea aria-label={t("mock")} rows={2} maxLength={8192} value={mock} onChange={e => setMock(e.target.value)}/>}
@@ -155,11 +157,15 @@ window.__ModuleLoader__.load({
         <strong>{t("purposeHint")}</strong>{describe(uses)}
       </details>
     }
-    function MaskPanel({t,close}) {
+    function MaskPanel({t,close,hasInput}) {
       const [input,setInput] = useState("")
       const [target,setTarget] = useState("")
       const [alias,setAlias] = useState("")
       const [result,showResult] = useState(null)
+      React.useLayoutEffect(() => {
+        hasInput.current = Boolean(input || target || alias)
+        return () => { hasInput.current = false }
+      },[input,target,alias,hasInput])
       function field(label,value,set,rows) {
         return <label>{t(label)}<textarea rows={rows} value={value} autoComplete="off" spellCheck={false} autoCorrect="off" autoCapitalize="off"
           onChange={e => { set(e.target.value); showResult(null) }}/></label>
@@ -213,9 +219,10 @@ window.__ModuleLoader__.load({
       },[grants])
       const outbound = q.action === "send"
       const lines = outbound ? excerpts(item,result,mock) : []
-      const {part,sample} = outbound ? outboundSample(item,result,mock,selected) : {part:null,sample:sampleOf(item,result,mock)}
+      const {part,sample:live} = outbound ? outboundSample(item,result,mock,selected) : {part:null,sample:sampleOf(item,result,mock)}
       const query = {workspace:space,task:'demo',id:item.id,tool:q.tool,action:q.action,
         target:outbound?q.target:null,purpose:outbound?q.purpose:null,part}
+      const sample = approvedClock(result,query,live,grants)
       const decision = decide(result,query,sample,grants)
       const eligible = ["deny","ask"].includes(decision)
       const permitted = ["allow","granted"].includes(decision)
@@ -262,7 +269,7 @@ window.__ModuleLoader__.load({
             <strong>{t("nextDecision")} · {t(decision)}</strong>
           </div>
           {decision === "unknownTarget" && <p>{t("chooseDemo")}</p>}
-          {decision === "granted" && <p>{t("executeHint")}</p>}
+          {decision === "granted" && <p>{t(item.id === "clock" && result.view === "MOCK" && ["read","send"].includes(q.action) ? "clockSnapshot" : "executeHint")}</p>}
           {decision === "unset" && <p>{t("unsetHelp")}</p>}
           {eligible && <p>{t(decision === "ask" ? "approveHere" : "denyHelp")}</p>}
           {outbound && (eligible || permitted) && <>
@@ -320,7 +327,7 @@ window.__ModuleLoader__.load({
         ? renderReview(renderFactorySlot,reviewSlot,{expectedSession:session,request,backup},backup)
         : backup
     }
-    function Center({t, space, onClose, session, renderFactorySlot, editors, scopeKey, spaces}) {
+    function Center({t, space, onClose, modal, openSettings, session, renderFactorySlot, editors, scopeKey, spaces}) {
       const diff = useRef(null)
       const [revision,bump] = useState(0)
       const keyFor = tab => tab === 'global' ? globalKey : globalKey + ':' + encodeURIComponent(space.workspaceId)
@@ -346,6 +353,7 @@ window.__ModuleLoader__.load({
       React.useLayoutEffect(() => {
         rememberEditor(editors,scopeKey,{tab,saved,history,active,mocks,text})
       },[editors,scopeKey,tab,saved,history,active,mocks,text])
+      const clockValue = useClock(mocks.clock?.clock)
       const otherEdits = [...editors.keys()].filter(k => k !== scopeKey).length
       const impact = React.useMemo(() => {
         if (local || panel !== "diff" || saved.failed || equal(saved.draft,draft)) return null
@@ -370,19 +378,29 @@ window.__ModuleLoader__.load({
         switchTab(next); setConflict(false); baseline(data); setHistory(editHistory(data.draft)); notify(null); open(""); check([])
         filter("all"); scope("check"); find(""); pick("")
       }
+      const maskInput = useRef(false)
       const transient = Boolean(text || Object.keys(mocks).length)
       const close = () => {
-        if (otherEdits || transient) {
+        if (otherEdits || transient || maskInput.current) {
           if (!window.confirm(t("discardAll"))) return
         } else if (dirty && !window.confirm(t("discard"))) return
         onClose()
+        return true
       }
-      if (saved.failed) return <div role="alert">{t("error")}
+      const header = <div className="pg-line pg-head">
+        <strong>{t("title")}</strong><small>0.0.8</small><b>{t("notice")}</b>
+        {modal && openSettings && <Button onClick={() => {if (close()) openSettings()}}>{t("workSettings")}</Button>}
+        {onClose && <Button data-pg-close="" onClick={close} aria-label={t("close")}
+          aria-keyshortcuts={modal ? "Escape" : undefined} title={modal ? t("exitHint") : t("close")}>
+          {modal && <small>{t("exitHint")}</small>}<span aria-hidden="true">×</span>
+        </Button>}
+      </div>
+      if (saved.failed) return <>{header}<div className="pg-body" role="alert">{t("error")}
         <Button onClick={() => reset()}>{t("reload")}</Button>
         <Button onClick={() => {
           if (!window.confirm(t("checkClear"))) return
           try { localStorage.removeItem(saved.failed); reset() } catch { notify("error") }
-        }}>{t("clear")}</Button>{onClose && <Button data-pg-close="" onClick={close}>{t("close")}</Button>}</div>
+        }}>{t("clear")}</Button></div></>
       const parent = local ? saved.common : blank()
       const items = resources(parent,draft)
       const effective = x => resolve(x,parent,draft)
@@ -392,7 +410,7 @@ window.__ModuleLoader__.load({
       const item = current || items[0]
       const result = effective(item)
       const rule = draft.rules[item.id] || {}
-      const mock = mocks[item.id] ?? (item.kind === "table" ? sampleTable : item.sample || "")
+      const mock = item.id === "clock" ? clockValue : mocks[item.id] ?? (item.kind === "table" ? sampleTable : item.sample || "")
       const changes = resources(parent,saved.draft).concat(items.filter(x => draft.custom.some(c => c.id === x.id) && !saved.draft.custom.some(c => c.id === x.id))).flatMap(x => {
         const before = saved.draft.rules[x.id] || {}, after = draft.rules[x.id] || {}
         const prefix = nameOf(x,t) + " · "
@@ -456,9 +474,9 @@ window.__ModuleLoader__.load({
       }
       const toggle = k => open(panel === k ? "" : k)
       return <>
-        <div className="pg-line pg-head"><strong>{t("title")}</strong><small>0.0.7</small><b>{t("notice")}</b>
-          {onClose && <Button data-pg-close="" onClick={close} aria-label={t("close")}>×</Button>}</div>
-        <p>{t("boundary")} {space ? workspaceTitle(space) || space.workspaceId : t("noWorkspace")}</p>
+        {header}
+        <div className="pg-body">
+        {local && space && <strong>{workspaceTitle(space) || space.workspaceId}</strong>}
         <nav className="pg-line">{["global","local","grants"].map(k => <Button key={k} active={tab === k} aria-pressed={tab===k} disabled={!space && k!=="global"} onClick={() => tab !== k && reset(k)}>{t(k)}</Button>)}
           {tab !== "grants" && <><span className="pg-grow"/><small role="status">{dirty && t("dirty")}</small>
           <Button disabled={!history.past.length} onClick={() => step("undo")}>{t("undo")}</Button>
@@ -468,12 +486,11 @@ window.__ModuleLoader__.load({
         {saved.stale?.length > 0 && <div className="pg-box" role="status">{t("stale")} · {saved.stale.length}</div>}
         {message && <div role="status" className="pg-box">{t(message)} {message === "conflict" && <Button onClick={() => reset()}>{t("reload")}</Button>}</div>}
         {tab === "grants" ? !conflict && <Grants {...{t,items,item,select,result,mock}} space={space.workspaceId} configure={() => reset("local")}/> : <>
-          <p>{t(local ? "localHint" : "generalHint")}</p>
-          <div className="pg-line pg-box"><strong>{t("coverage")}</strong><span>{t("coverageOff")}</span><span className="pg-grow"/>
+          <div className="pg-line">
+            <SettingGuide t={t}/><span className="pg-grow"/>
             <Button active={panel === "mask"} aria-expanded={panel === "mask"} onClick={() => toggle("mask")}>{t(panel === "mask" ? "maskClose" : "maskTitle")}</Button>
           </div>
-          {panel === "mask" && <MaskPanel t={t} close={() => open("")}/>}
-          <SettingGuide t={t}/>
+          {panel === "mask" && <MaskPanel t={t} hasInput={maskInput} close={() => open("")}/>}
           <div className="pg-line">
             <Button active={panel === "example"} aria-expanded={panel === "example"} onClick={() => toggle("example")}>{t("tryDocs")}</Button>
             {["new","batch","diff","transfer"].map(k => <Button key={k} active={k===panel} onClick={() => toggle(k)}>{t(k)}</Button>)}
@@ -522,9 +539,9 @@ window.__ModuleLoader__.load({
             <Pick t={t} label={t("all")} value={category} set={v => {filter(v);check([])}} options={["all","file","sys","device","app","net","out","custom"]}/>
             <Pick t={t} label={t("source")} value={source} set={v => {scope(v);check([])}} options={["check","defaults","global",...(local?["local"]:[])]}/>
             {(category !== "all" || source !== "check" || search) && <Button onClick={clearFilters}>{t("clearFilters")}</Button>}
-            <small>{rows.length} / {items.length} · {t("off")}</small></div>
+            <small>{rows.length} / {items.length}</small></div>
           {source !== "check" && <small>{t("filterHint")}</small>}
-          <div className="pg-layout"><div className="pg-scroll"><table>
+          <div className="pg-layout"><div className="pg-scroll" role="region" aria-label={t("resource")} tabIndex={0}><table>
             <thead><tr><th>{t("resource")}</th>{["view",...actions,"source"].map(k => <th key={k}>{t(k)}</th>)}</tr></thead>
             <tbody>{rows.map(x => {
               const r = effective(x)
@@ -534,11 +551,12 @@ window.__ModuleLoader__.load({
                 {["view",...actions].map(k => <td key={k} data-state={r[k] ?? "unset"}>{format(r[k],t)}</td>)}
                 <td>{t(from(x))}</td></tr>
             })}</tbody></table>{!rows.length && <p>{t("empty")}</p>}</div>
-            {current && <Editor {...{t,item,rule,result,mock,local}} parent={resolve(item,parent)}
+            {current && <Editor {...{t,item,rule,result,mock,local}} clockData={mocks.clock} parent={resolve(item,parent)}
               restore={() => restore(false)} remove={draft.custom.some(c => c.id === item.id) ? () => restore(true) : null}
               setMock={v => store({...mocks,[item.id]:v})} patch={(k,v) => modify(change(draft,item.id,k,v))}
               test={space && (local || item.category !== "custom" || saved.draft.custom.some(x => x.id===item.id)) ? () => {if (dirty) return notify("unsavedGrant"); select(item.id); reset("grants")} : null}/>}
           </div></>}
+        </div>
       </>
     }
     function apply(ctx) {
@@ -547,15 +565,27 @@ window.__ModuleLoader__.load({
       const watchSession = fn => sessions.subscribe(fn)
       const watchSpaces = fn => spaces.subscribe(fn)
       const hasReview = registerReview(ctx.slots,reviewSlot,ScopedReview)
-      function Settings({t,onClose,renderFactorySlot}) {
+      function workForm() {
+        try {
+          const form = ctx.get?.("configForms")?.get(id)
+          return typeof form?.subscribe === "function" && typeof form.getSnapshot === "function" ? form : null
+        } catch {return null}
+      }
+      function Settings({t,onClose,renderFactorySlot,modal = false}) {
         const editors = useRef(new Map()).current
         const list = useSyncExternalStore(watchSession,() => sessions.getSnapshot())
         const groups = useSyncExternalStore(watchSpaces,() => spaces.getSnapshot())
         const {session,space} = sessionScope(list,groups)
         const scopeKey = JSON.stringify([session,space?.workspaceId])
+        const form = React.useMemo(() => modal ? null : workForm(),[modal])
+        const navigation = modal && ctx.get?.("pluginNavigation")
+        const openSettings = typeof navigation?.openBundle === "function" ? () => navigation.openBundle(id) : null
+        const center = <Center key={scopeKey} {...{t,space,onClose,modal,openSettings,session,scopeKey,editors}}
+            renderFactorySlot={hasReview ? renderFactorySlot : undefined} spaces={Array.isArray(groups?.items) ? groups.items : []}/>
         return <div className="pg-root"><style>{css}</style>
-          <Center key={scopeKey} {...{t,space,onClose,session,scopeKey,editors}}
-            renderFactorySlot={hasReview ? renderFactorySlot : undefined} spaces={Array.isArray(groups?.items) ? groups.items : []}/></div>
+          {!modal && (form ? <WorkPanel t={t} form={form} space={space}/> : <p>{t("workMissing")}</p>)}
+          {modal ? center : <details className="pg-lab"><summary>{t("lab")}</summary>{center}</details>}
+        </div>
       }
       function Launcher({t,renderFactorySlot}) {
         const dialog = useRef(null)
@@ -570,7 +600,7 @@ window.__ModuleLoader__.load({
           </button>
           <dialog ref={dialog} className="pg-dialog" aria-label={t("title")} onClose={() => open(false)}
             onCancel={e => {const button = dialog.current.querySelector("[data-pg-close]"); if (button) {e.preventDefault();button.click()}}}>
-            {opened && <Settings t={t} renderFactorySlot={renderFactorySlot} onClose={() => dialog.current.close()}/>}
+            {opened && <Settings modal t={t} renderFactorySlot={renderFactorySlot} onClose={() => dialog.current.close()}/>}
           </dialog>
         </>
       }

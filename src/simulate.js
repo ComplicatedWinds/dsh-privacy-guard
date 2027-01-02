@@ -157,8 +157,18 @@ export function decide(rule, q, sample, grants = [], now = Date.now()) {
 export const durations = { once: 0, task: 0, session: 0, minutes: 15 }
 export function issue(rule, q, sample, duration, now = Date.now()) {
   if (!Object.hasOwn(durations,duration) || !['ask','deny'].includes(decide(rule,q,sample))) return null
-  return {key: grantKey(q), q:{...q}, snapshot:snapshot(rule,sample), duration, until: duration === 'minutes' ? now + durations.minutes * 60000 : Infinity}
+  const clock = q.id === 'clock' && rule.view === 'MOCK' && ['read','send'].includes(q.action)
+  return {key: grantKey(q), q:{...q}, snapshot:snapshot(rule,sample), duration,
+    ...(clock ? {clockSample:sample} : {}), until: duration === 'minutes' ? now + durations.minutes * 60000 : Infinity}
 }
+// Only the approved instant is eligible for a replay. The live clock keeps ticking.
+export function approvedClock(rule, query, live, grants, now = Date.now()) {
+  if (query.id !== 'clock' || rule.view !== 'MOCK' || !live) return live
+  const key = grantKey(query)
+  const grant = grants.find(g => g.key === key && g.until > now && g.clockSample !== undefined)
+  return grant && decide(rule,query,grant.clockSample,[grant],now) === 'granted' ? grant.clockSample : live
+}
+
 export function expire(grants, event, now = Date.now()) {
   return grants.filter(g => g.until > now && g.key !== event &&
     event !== 'session' && !(event === 'task' && g.duration !== 'session'))

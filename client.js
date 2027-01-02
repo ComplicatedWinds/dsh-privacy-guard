@@ -1,4 +1,42 @@
 (() => {
+  // src/input.js
+  function decimal(text) {
+    const [coefficient, exponent = "0"] = text.toLowerCase().split("e");
+    const [whole, fraction = ""] = coefficient.replace(/^-/, "").split(".");
+    const digits = (whole + fraction).replace(/^0+/, "");
+    if (!digits) return "0";
+    let end = digits.length;
+    while (digits[end - 1] === "0") end--;
+    const power = Number(exponent) - fraction.length + digits.length - end;
+    return digits.slice(0, end) + "e" + power;
+  }
+  function numberEdit(text) {
+    if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(text)) return text;
+    const value = Number(text);
+    if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value)) return text;
+    return decimal(text) === decimal(String(value)) ? value : text;
+  }
+  function parseInput(text) {
+    if (typeof text !== "string") throw new Error("invalid");
+    const parsed = JSON.parse(text);
+    const objects = [];
+    const tokens = /"(?:[^"\\]|\\.)*"|[{}]|-?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?/g;
+    for (const match of text.matchAll(tokens)) {
+      const token = match[0];
+      if (token === "{") objects.push(/* @__PURE__ */ new Set());
+      else if (token === "}") objects.pop();
+      else if (token[0] === '"') {
+        let next = match.index + token.length;
+        while (/\s/.test(text[next])) next++;
+        if (text[next] !== ":") continue;
+        const key = JSON.parse(token), keys2 = objects.at(-1);
+        if (keys2.has(key)) throw new Error("duplicateKey");
+        keys2.add(key);
+      } else if (typeof numberEdit(token) !== "number") throw new Error("lossyNumber");
+    }
+    return parsed;
+  }
+
   // src/compat.js
   function activeSession(list) {
     if (!list?.byId || list.phase !== void 0 && list.phase !== "ready") return null;
@@ -42,44 +80,6 @@
     const row = Array.isArray(spaces) ? spaces.find((space) => space?.workspaceId === id2) : null;
     const title = workspaceTitle(row);
     return (title ? `${title} (${id2})` : id2 || fallback) + " · ";
-  }
-
-  // src/input.js
-  function decimal(text) {
-    const [coefficient, exponent = "0"] = text.toLowerCase().split("e");
-    const [whole, fraction = ""] = coefficient.replace(/^-/, "").split(".");
-    const digits = (whole + fraction).replace(/^0+/, "");
-    if (!digits) return "0";
-    let end = digits.length;
-    while (digits[end - 1] === "0") end--;
-    const power = Number(exponent) - fraction.length + digits.length - end;
-    return digits.slice(0, end) + "e" + power;
-  }
-  function numberEdit(text) {
-    if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(text)) return text;
-    const value = Number(text);
-    if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value)) return text;
-    return decimal(text) === decimal(String(value)) ? value : text;
-  }
-  function parseInput(text) {
-    if (typeof text !== "string") throw new Error("invalid");
-    const parsed = JSON.parse(text);
-    const objects = [];
-    const tokens = /"(?:[^"\\]|\\.)*"|[{}]|-?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?/g;
-    for (const match of text.matchAll(tokens)) {
-      const token = match[0];
-      if (token === "{") objects.push(/* @__PURE__ */ new Set());
-      else if (token === "}") objects.pop();
-      else if (token[0] === '"') {
-        let next = match.index + token.length;
-        while (/\s/.test(text[next])) next++;
-        if (text[next] !== ":") continue;
-        const key = JSON.parse(token), keys2 = objects.at(-1);
-        if (keys2.has(key)) throw new Error("duplicateKey");
-        keys2.add(key);
-      } else if (typeof numberEdit(token) !== "number") throw new Error("lossyNumber");
-    }
-    return parsed;
   }
 
   // src/policy.js
@@ -164,9 +164,9 @@
     if (result.purposes?.length === 0) result.send = "deny";
     return result;
   }
-  function resolve(item, common, local = blank()) {
+  function resolve(item, common, local2 = blank()) {
     const inherited = applyLayer(item, {}, common.rules[item.id]);
-    return applyLayer(item, inherited, local.rules[item.id]);
+    return applyLayer(item, inherited, local2.rules[item.id]);
   }
   function change(layer, id2, key, value) {
     const rules = { ...layer.rules }, rule = { ...rules[id2] };
@@ -237,9 +237,9 @@
     const next = checked ? [...current, purpose] : current.filter((v) => v !== purpose);
     return next.length || inherited?.length ? next : void 0;
   }
-  function ruleSource(id2, layer, parent, local) {
-    if (Object.keys(layer.rules[id2] || {}).length) return local ? "local" : "global";
-    return local && Object.keys(parent.rules[id2] || {}).length ? "global" : "defaults";
+  function ruleSource(id2, layer, parent, local2) {
+    if (Object.keys(layer.rules[id2] || {}).length) return local2 ? "local" : "global";
+    return local2 && Object.keys(parent.rules[id2] || {}).length ? "global" : "defaults";
   }
   function visibleSelection(rows, active, checked) {
     const ids = new Set(rows.map((x) => x.id));
@@ -254,6 +254,200 @@
     if (action === "redo") return future.length ? { past: [...past, draft], draft: future[0], future: future.slice(1) } : history;
     if (action !== "edit" || equal(draft, next)) return history;
     return { past: [...past.slice(-19), draft], draft: next, future: [] };
+  }
+
+  // src/agent.js
+  var staticKeys = builtins.filter((x) => x.category !== "file" && x.category !== "out" && !noSendDemo(x.id) && !["clock", "timezone"].includes(x.id)).map((x) => x.id);
+  var emptyProfile = (scope) => ({ scope, blocked: [], values: {}, clock: null });
+  function check2(ok) {
+    if (!ok) throw Error("invalidProfile");
+  }
+  var object = (x) => x && typeof x === "object" && !Array.isArray(x);
+  var shape = (x, names) => object(x) && Object.keys(x).length === names.length && names.every((k) => Object.hasOwn(x, k));
+  function zones() {
+    return [.../* @__PURE__ */ new Set(["UTC", ...Intl.supportedValuesOf?.("timeZone") ?? ["Asia/Shanghai", "Asia/Tokyo", "Europe/London", "America/New_York"]])];
+  }
+  function formatter(zone) {
+    check2(typeof zone === "string" && /^[A-Za-z][A-Za-z0-9_+./-]{0,79}$/.test(zone));
+    return new Intl.DateTimeFormat("en-GB", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+  }
+  function local(fmt, instant) {
+    const p = Object.fromEntries(fmt.formatToParts(instant).map((x) => [x.type, x.value]));
+    return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}`;
+  }
+  var wallTime = (instant, zone) => local(formatter(zone), instant);
+  function startClock(input, zone, at = Date.now()) {
+    const fmt = formatter(zone);
+    const text = input.length === 16 ? input + ":00" : input;
+    check2(/^[1-9]\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d$/.test(text));
+    const nominal = Date.parse(text + "Z");
+    const possible = /* @__PURE__ */ new Set();
+    for (const delta of [-864e5, 0, 864e5]) {
+      const probe = nominal + delta;
+      const candidate = nominal + probe - Date.parse(local(fmt, probe) + "Z");
+      if (local(fmt, candidate) === text) possible.add(candidate);
+    }
+    check2(possible.size === 1);
+    return { zone, start: [...possible][0], at };
+  }
+  function clockText(clock, now = Date.now()) {
+    const time = clock.start + (now - clock.at);
+    return wallTime(time, clock.zone).replace("T", " ") + " " + clock.zone;
+  }
+  function readProfiles(raw) {
+    check2(typeof raw === "string" && raw.length <= 65536);
+    const rows = parseInput(raw);
+    check2(Array.isArray(rows) && rows.length <= 128);
+    const seen = /* @__PURE__ */ new Set();
+    for (const row of rows) {
+      check2(shape(row, ["scope", "values", "clock", "blocked"]));
+      const { scope, blocked, values, clock } = row;
+      check2(typeof scope === "string" && scope.length <= 256 && !/[\x00-\x1f]/.test(scope) && !seen.has(scope));
+      seen.add(scope);
+      check2(Array.isArray(blocked) && blocked.length <= 128 && blocked.every((k) => typeof k === "string" && /^[a-zA-Z0-9_.:-]{1,128}$/.test(k)));
+      check2(object(values));
+      for (const [k, v] of Object.entries(values)) {
+        check2(staticKeys.includes(k) && typeof v === "string" && v.length <= 512 && /[^\s\p{C}\p{M}\u2800]/u.test(v) && !/[\p{Cc}\p{Cf}]/u.test(v));
+      }
+      if (clock !== null) {
+        check2(shape(clock, ["zone", "start", "at"]) && Number.isSafeInteger(clock.at) && Number.isSafeInteger(clock.start));
+        wallTime(clock.start, clock.zone);
+        check2(clock.at >= 0 && clock.at < 2534023008e5 && Math.abs(clock.start) < 2534023008e5);
+      }
+    }
+    return rows;
+  }
+  function saveProfile(rows, row) {
+    const next = rows.filter((x) => x.scope !== row.scope);
+    if (row.blocked.length || Object.keys(row.values).length || row.clock) next.push(row);
+    const raw = JSON.stringify(next);
+    readProfiles(raw);
+    return raw;
+  }
+  async function applyProfiles(form, raw, revision) {
+    readProfiles(raw);
+    const current = form.getSnapshot();
+    if (!Number.isSafeInteger(revision) || current.revision !== revision || !current.writable || current.status !== "ready") return false;
+    const ok = await form.mutate([{ op: "set", path: ["profiles"], value: raw }], revision);
+    const accepted = form.getSnapshot();
+    return ok && accepted.status === "ready" && accepted.value?.profiles === raw;
+  }
+
+  // src/work.jsx
+  function workComponents(React, Button) {
+    const { useState, useEffect, useMemo, useSyncExternalStore } = React;
+    function useClock(clock) {
+      const [, tick] = useState(0);
+      useEffect(() => {
+        if (!clock) return;
+        const timer = setInterval(() => tick((x) => x + 1), 1e3);
+        return () => clearInterval(timer);
+      }, [clock]);
+      return clock ? clockText(clock) : "";
+    }
+    function ClockFields({ t, data, change: change2 }) {
+      const list = useMemo(zones, []);
+      const zone = data?.zone || "UTC";
+      const current = useClock(data?.clock);
+      function edit(input, zone2) {
+        let clock = null;
+        try {
+          clock = startClock(input, zone2);
+        } catch {
+        }
+        change2({ input, zone: zone2, clock });
+      }
+      return /* @__PURE__ */ React.createElement("div", { className: "pg-clock" }, /* @__PURE__ */ React.createElement("label", null, t("timezone"), /* @__PURE__ */ React.createElement("select", { value: zone, onChange: (e) => edit(data?.input || "", e.target.value) }, list.map((z) => /* @__PURE__ */ React.createElement("option", { key: z }, z)))), /* @__PURE__ */ React.createElement("label", null, t("startTime"), /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          type: "datetime-local",
+          step: "1",
+          value: data?.input ?? "",
+          onChange: (e) => edit(e.target.value, zone)
+        }
+      )), current ? /* @__PURE__ */ React.createElement("span", { className: "pg-time" }, current) : data?.input && /* @__PURE__ */ React.createElement("span", { role: "alert" }, t("invalidClock")));
+    }
+    function Inherited({ t, common, row }) {
+      const clock = useClock(!row.time && common.clock);
+      const values = Object.entries(common.values).filter(([key]) => !Object.hasOwn(row.values, key));
+      if (!values.length && !common.blocked.length && !clock) return null;
+      return /* @__PURE__ */ React.createElement("details", { className: "pg-inherited" }, /* @__PURE__ */ React.createElement("summary", null, t("inherited"), common.blocked.length ? ` · ${t("blockedTools")} (${common.blocked.length})` : ""), /* @__PURE__ */ React.createElement("dl", null, values.map(([key, value]) => /* @__PURE__ */ React.createElement("div", { key }, /* @__PURE__ */ React.createElement("dt", null, t(key)), /* @__PURE__ */ React.createElement("dd", null, value))), clock && /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("dt", null, t("clock")), /* @__PURE__ */ React.createElement("dd", null, clock)), !!common.blocked.length && /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("dt", null, t("blockedTools")), /* @__PURE__ */ React.createElement("dd", null, common.blocked.join(", ")))));
+    }
+    function WorkPanel({ t, form, space }) {
+      const watch = useMemo(() => [(fn) => form.subscribe(fn), () => form.getSnapshot()], [form]);
+      const state = useSyncExternalStore(...watch);
+      const [local2, choose] = useState(false);
+      const scope = local2 ? space?.workspaceId : "";
+      const [edits, update] = useState(() => /* @__PURE__ */ new Map());
+      const { draft, notice } = edits.get(scope) ?? {};
+      function record2(draft2, notice2 = "") {
+        update((before) => {
+          const next = new Map(before);
+          if (draft2 || notice2) next.set(scope, { draft: draft2, notice: notice2 });
+          else next.delete(scope);
+          return next;
+        });
+      }
+      const [busy, wait] = useState(false);
+      const rows = useMemo(() => {
+        try {
+          return readProfiles(state.value?.profiles);
+        } catch {
+          return null;
+        }
+      }, [state.value]);
+      if (state.status !== "ready" || !rows || !Number.isSafeInteger(state.revision) || typeof form.mutate !== "function") {
+        return /* @__PURE__ */ React.createElement("p", { role: "status" }, t(state.status === "loading" ? "workLoading" : "workMissing"));
+      }
+      const base = rows.find((x) => x.scope === scope) ?? emptyProfile(scope);
+      const row = draft ?? {
+        scope,
+        revision: state.revision,
+        values: base.values,
+        names: base.blocked.join(", "),
+        time: base.clock && { zone: base.clock.zone, input: wallTime(base.clock.start, base.clock.zone), clock: base.clock }
+      };
+      const stale = row.revision !== state.revision || row.scope !== scope;
+      const patch = (fields2) => record2({ ...row, ...fields2 });
+      const common = rows.find((x) => x.scope === "");
+      async function apply() {
+        if (scope === void 0 || !draft || busy || stale || !state.writable) return;
+        let raw;
+        try {
+          const blocked = [...new Set(row.names.split(/[,，\s]+/u).filter(Boolean))];
+          raw = saveProfile(rows, { scope, blocked, values: row.values, clock: row.time?.clock ?? null });
+        } catch {
+          record2(row, "invalidProfile");
+          return;
+        }
+        if (!window.confirm(t("workConfirm"))) return;
+        wait(true);
+        try {
+          const ok = await applyProfiles(form, raw, row.revision);
+          record2(ok ? null : row, ok ? "workSaved" : "workFailed");
+        } catch {
+          record2(row, "workFailed");
+        } finally {
+          wait(false);
+        }
+      }
+      const available = staticKeys.filter((key) => !Object.hasOwn(row.values, key));
+      return /* @__PURE__ */ React.createElement("section", { className: "pg-work" }, /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement("strong", null, t("workSettings")), /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement(Button, { active: !local2, disabled: busy, "aria-pressed": !local2, onClick: () => choose(false) }, t("agentGlobal")), /* @__PURE__ */ React.createElement(Button, { active: local2, disabled: !space || busy, "aria-pressed": local2, onClick: () => choose(true) }, t("local"))), /* @__PURE__ */ React.createElement("p", null, t("boundary")), local2 && scope && /* @__PURE__ */ React.createElement("strong", null, workspaceTitle(space) || scope), local2 && scope && common && /* @__PURE__ */ React.createElement(Inherited, { key: scope, t, common, row }), /* @__PURE__ */ React.createElement("fieldset", { key: scope, disabled: !state.writable || busy || stale || scope === void 0 }, /* @__PURE__ */ React.createElement("legend", null, t("agentParams")), Object.entries(row.values).map(([key, value]) => /* @__PURE__ */ React.createElement("div", { key, className: "pg-value" }, /* @__PURE__ */ React.createElement("label", null, t(key), /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          value,
+          maxLength: 512,
+          autoComplete: "off",
+          spellCheck: false,
+          onChange: (e) => patch({ values: { ...row.values, [key]: e.target.value } })
+        }
+      )), /* @__PURE__ */ React.createElement(Button, { "aria-label": t("remove") + " " + t(key), onClick: () => {
+        const values = { ...row.values };
+        delete values[key];
+        patch({ values });
+      } }, t("remove")))), !!available.length && /* @__PURE__ */ React.createElement("select", { "aria-label": t("addParam"), value: "", onChange: (e) => patch({ values: { ...row.values, [e.target.value]: "" } }) }, /* @__PURE__ */ React.createElement("option", { disabled: true, value: "" }, t("addParam")), available.map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, t(k)))), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: !!row.time, onChange: (e) => patch({ time: e.target.checked ? { zone: "UTC", input: "", clock: null } : null }) }), t("autoClock")), row.time && /* @__PURE__ */ React.createElement(ClockFields, { t, data: row.time, change: (time) => patch({ time }) }), /* @__PURE__ */ React.createElement("label", null, t("blockedTools"), /* @__PURE__ */ React.createElement("input", { value: row.names, autoComplete: "off", placeholder: t("blockedHint"), onChange: (e) => patch({ names: e.target.value }) }))), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { active: true, disabled: scope === void 0 || busy || !draft || stale || !state.writable || !!(row.time && !row.time.clock), onClick: apply }, t("workApply")), draft && /* @__PURE__ */ React.createElement(Button, { disabled: busy, onClick: () => record2(null) }, t("cancel")), /* @__PURE__ */ React.createElement("span", { role: "status" }, t(scope === void 0 ? "noWorkspace" : stale ? "workConflict" : !state.writable ? "readOnly" : notice || (draft ? "dirty" : "workReady")))));
+    }
+    return { WorkPanel, ClockFields, useClock };
   }
 
   // src/simulate.js
@@ -409,7 +603,21 @@
   var durations = { once: 0, task: 0, session: 0, minutes: 15 };
   function issue(rule, q, sample, duration, now = Date.now()) {
     if (!Object.hasOwn(durations, duration) || !["ask", "deny"].includes(decide(rule, q, sample))) return null;
-    return { key: grantKey(q), q: { ...q }, snapshot: snapshot(rule, sample), duration, until: duration === "minutes" ? now + durations.minutes * 6e4 : Infinity };
+    const clock = q.id === "clock" && rule.view === "MOCK" && ["read", "send"].includes(q.action);
+    return {
+      key: grantKey(q),
+      q: { ...q },
+      snapshot: snapshot(rule, sample),
+      duration,
+      ...clock ? { clockSample: sample } : {},
+      until: duration === "minutes" ? now + durations.minutes * 6e4 : Infinity
+    };
+  }
+  function approvedClock(rule, query, live, grants, now = Date.now()) {
+    if (query.id !== "clock" || rule.view !== "MOCK" || !live) return live;
+    const key = grantKey(query);
+    const grant = grants.find((g) => g.key === key && g.until > now && g.clockSample !== void 0);
+    return grant && decide(rule, query, grant.clockSample, [grant], now) === "granted" ? grant.clockSample : live;
   }
   function expire(grants, event, now = Date.now()) {
     return grants.filter((g) => g.until > now && g.key !== event && event !== "session" && !(event === "task" && g.duration !== "session"));
@@ -521,10 +729,10 @@
   function saveDraft(storage, globalKey2, key, saved, draft, snapshot2) {
     if (snapshot2 && !equal(snapshot2, workspaceSnapshot(storage, globalKey2))) return null;
     if (storage.getItem(globalKey2) !== saved.raw || storage.getItem(key) !== saved.text) return null;
-    const local = key !== globalKey2;
-    const text = JSON.stringify(validate(draft, local ? saved.common : blank()));
+    const local2 = key !== globalKey2;
+    const text = JSON.stringify(validate(draft, local2 ? saved.common : blank()));
     storage.setItem(key, text);
-    return { raw: local ? saved.raw : text, common: local ? saved.common : draft, text, draft, stale: [] };
+    return { raw: local2 ? saved.raw : text, common: local2 ? saved.common : draft, text, draft, stale: [] };
   }
 
   // src/strings.js
@@ -590,14 +798,14 @@
       "diagnostics": "诊断与反馈",
       "title": "dsh-security-guard信息安全中心",
       "launch": "打开信息安全中心",
-      "notice": "系统防护未接入",
-      "boundary": "权限规则仅供演练。保存不会拦截工具或网络，也不会替换系统信息。",
+      "notice": "权限演练",
+      "boundary": "此效果仅在Agent全局或工作区中生效，不改变真实的环境。",
       "global": "通用设置",
       "local": "当前工作区设置",
       "grants": "临时授权",
-      "noWorkspace": "未能确定当前工作区，可编辑通用设置或试用文档示例。",
+      "noWorkspace": "未选择工作区",
       "save": "保存草稿",
-      "saved": "已保存至此浏览器，保护仍未接入。",
+      "saved": "演练草稿已保存",
       "dirty": "未保存",
       "error": "草稿无效或浏览器存储不可用，已停止保存。",
       "conflict": "已保存的草稿有变化，已停止保存。请先记下未保存的修改，再重新载入。",
@@ -677,8 +885,9 @@
       "endSession": "结束会话",
       "grantsHelp": "使用工作区已保存的规则。切换到设置页会清除临时授权。外发多行模拟文本时，先选接收方和用途，再勾选行。",
       "noGrants": "暂无临时授权",
-      "previewHint": "读取预览 · 仅演练允许时显示示例",
+      "previewHint": "读取预览",
       "close": "关闭",
+      "exitHint": "按 Esc 退出",
       "generalHint": "各工作区共用这里的设置。点资源名称编辑，勾选框用于批量修改。未设置的项目保持 dsh 原状，插件不推断权限。",
       "tableHelp": "测试字段数组。share 为 true 的字段才可用于外发预览。",
       "copy": "请复制或粘贴 JSON",
@@ -814,14 +1023,14 @@
       "unreadable": "无法读取此工作区草稿，权限变化未知。建议先修复该草稿。",
       "pendingEditors": "其他会话有暂存的规则、模拟值或模板输入。切回原会话可继续，关闭面板会丢失。暂存数",
       "restored": "已恢复本次打开面板期间的编辑。临时授权已清除。",
-      "discardAll": "关闭会丢弃此面板中所有会话未保存的规则、模拟值和模板输入。确定关闭？",
+      "discardAll": "关闭会丢弃未保存的规则、模拟值、模板和脱敏输入。确认退出？",
       "overrideLost": "通用资源将被移除，此工作区的覆盖规则将失效",
       "importTarget": "导入目标",
       "replaceTemplate": "生成模板将覆盖输入框中的内容，确定继续？",
       "coverage": "实际保护范围",
       "coverageOff": "文件拦截、系统伪装、模型外发拦截均未接入。可手动替换一段文本中的指定内容。",
       "maskTitle": "本地文本脱敏",
-      "maskHelp": "按原样替换下方文本中所有不重叠的匹配项，区分大小写。插件不会自动识别隐私、发送内容或写入草稿。关闭此工具或切换页面、会话时清空。请先用虚构示例，勿粘贴密钥。",
+      "maskHelp": "按原文精确替换，区分大小写。请勿粘贴密钥。",
       "maskInput": "待处理文本（最多 16,384 个字符）",
       "maskTarget": "查找原文",
       "maskAlias": "替换为",
@@ -844,7 +1053,29 @@
       "lossyNumber": "数字超出安全范围或转换后会改变数值。请在「高级 JSON 编辑」中改用文本类型，并给原值加上双引号。",
       "numberHint": "请输入完整数字，或将类型改为「文本」保留输入。改为文本后需重新勾选分享。",
       "badTableJson": "请在「高级 JSON 编辑」中修正 JSON 格式。",
-      "badTableShape": "请在「高级 JSON 编辑」中检查数组格式、字段名和可见内容，最多可填 32 个字段。"
+      "badTableShape": "请在「高级 JSON 编辑」中检查数组格式、字段名和可见内容，最多可填 32 个字段。",
+      "workSettings": "工作配置",
+      "agentGlobal": "Agent 全局",
+      "agentParams": "允许 Agent 读取的模拟参数",
+      "addParam": "添加静态参数",
+      "autoClock": "模拟时间 · 自动走时",
+      "startTime": "起始时间",
+      "invalidClock": "时间不存在或重复，请另选时间。",
+      "blockedTools": "禁用工具",
+      "blockedHint": "完整工具名，多个用逗号分隔",
+      "workApply": "应用配置",
+      "workConfirm": "应用到所选范围？已填写的模拟值将保存到宿主配置，Agent 可通过工具读取。",
+      "workFailed": "未能应用，请检查配置后重试。",
+      "workSaved": "已应用",
+      "workConflict": "配置已改变，请取消本次编辑后重试。",
+      "invalidProfile": "请检查参数值、工具名和长度。",
+      "workLoading": "正在读取工作配置…",
+      "workMissing": "当前宿主未提供工作配置",
+      "readOnly": "只读",
+      "workReady": "已载入",
+      "lab": "权限演练与本地脱敏",
+      "inherited": "继承全局",
+      "clockSnapshot": "将使用批准时的时间。"
     },
     "en": {
       "all": "All categories",
@@ -907,14 +1138,14 @@
       "diagnostics": "Diagnostics and feedback",
       "title": "dsh-security-guard",
       "launch": "Open security settings",
-      "notice": "System protection not connected",
-      "boundary": "Rules are simulations. Saving does not block tools or traffic or change system identifiers.",
+      "notice": "Policy simulation",
+      "boundary": "Applies to the Agent globally or in a workspace. The real environment stays unchanged.",
       "global": "General",
       "local": "Workspace",
       "grants": "Temporary grants",
-      "noWorkspace": "No unique workspace. You can edit general settings or try the sample document.",
+      "noWorkspace": "No workspace selected",
       "save": "Save draft",
-      "saved": "Saved in this browser. Enforcement is unavailable.",
+      "saved": "Simulation draft saved",
       "dirty": "Unsaved",
       "error": "Invalid draft or browser storage unavailable. Saving stopped.",
       "conflict": "Saved drafts changed. Save stopped. Copy your unsaved changes before reloading.",
@@ -994,8 +1225,9 @@
       "endSession": "End session",
       "grantsHelp": "Uses saved workspace rules. Leaving this tab clears temporary grants. Choose a recipient and purpose before selecting lines of sample text.",
       "noGrants": "No active grants",
-      "previewHint": "Read preview · Sample shown only for allowed reads",
+      "previewHint": "Read preview",
       "close": "Close",
+      "exitHint": "Press Esc to close",
       "generalHint": "These settings apply across workspaces. Select a name to edit or check rows for batch edits. Unset fields leave DSH unchanged.",
       "tableHelp": "Sample field array. Only fields with share set to true appear in outbound previews.",
       "copy": "Copy or paste JSON",
@@ -1131,14 +1363,14 @@
       "unreadable": "Cannot read this draft. Its impact is unknown. Check this workspace before saving.",
       "pendingEditors": "Return to other sessions to resume their edits, samples or templates before closing. Suspended editors",
       "restored": "Resumed your edits from this panel. Temporary grants have been cleared.",
-      "discardAll": "Close and discard unsaved rules, samples and template input for all sessions in this panel?",
+      "discardAll": "Discard unsaved rules, samples, templates and masking input across sessions?",
       "overrideLost": "Removing the general resource will invalidate this workspace override",
       "importTarget": "Import destination",
       "replaceTemplate": "Replace the current input with the generated template?",
       "coverage": "Protection coverage",
       "coverageOff": "File blocking, system masking and model transfer blocking are unavailable. You can replace a literal in pasted text.",
       "maskTitle": "Mask text locally",
-      "maskHelp": "Replaces non-overlapping literal matches, case-sensitively. No automatic detection, transfer or draft storage. Closing the tool or switching tabs or sessions clears its fields. Try the fictional sample first. Never paste secrets.",
+      "maskHelp": "Case-sensitive literal replacement. Do not paste secrets.",
       "maskInput": "Input text (up to 16,384 characters)",
       "maskTarget": "Find literal text",
       "maskAlias": "Replace with",
@@ -1161,12 +1393,34 @@
       "lossyNumber": "An unsafe or rounded number was found. In “Edit JSON”, set its type to text and quote the original value.",
       "numberHint": "Enter a valid number or switch to Text to keep the input. Select sharing again after switching.",
       "badTableJson": "Correct the JSON syntax in “Edit JSON”.",
-      "badTableShape": "In “Edit JSON”, check the array, field names and views. Use up to 32 fields."
+      "badTableShape": "In “Edit JSON”, check the array, field names and views. Use up to 32 fields.",
+      "workSettings": "Agent settings",
+      "agentGlobal": "All Agents",
+      "agentParams": "Simulated values shared with the Agent",
+      "addParam": "Add a static value",
+      "autoClock": "Simulated clock · advances automatically",
+      "startTime": "Start time",
+      "invalidClock": "Invalid or ambiguous local time. Choose another time.",
+      "blockedTools": "Blocked tools",
+      "blockedHint": "Exact tool names, separated by commas",
+      "workApply": "Apply settings",
+      "workConfirm": "Apply to this scope? Values will be stored in host settings and available to the Agent through a tool.",
+      "workFailed": "Could not apply settings. Check the values and retry.",
+      "workSaved": "Applied",
+      "workConflict": "Settings changed. Cancel edits and try again.",
+      "invalidProfile": "Check parameter values, tool names and lengths.",
+      "workLoading": "Loading settings…",
+      "workMissing": "Agent settings unavailable on this host",
+      "readOnly": "Read only",
+      "workReady": "Loaded",
+      "lab": "Policy simulation and local masking",
+      "inherited": "Inherited from global settings",
+      "clockSnapshot": "Uses the time captured at approval."
     }
   };
 
   // src/style.css
-  var style_default = ".pg-dialog,.pg-root {color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-module-platform,Canvas);text-align:start;font:normal 13px/1.55 system-ui,sans-serif;white-space:normal}\n.pg-dialog{width:min(1160px,95vw);max-height:90dvh;margin:auto;padding:0;border:1px solid var(--dsw-alias-border-l3,GrayText);border-radius:18px;overflow:auto}\n.pg-dialog::backdrop{background:color-mix(in srgb,CanvasText 24%,transparent)}\n.pg-root{--edge:var(--dsw-alias-border-l3,GrayText);--brand:var(--dsw-alias-brand-primary,Highlight);--soft:var(--dsw-alias-interactive-bg-hover,ButtonFace);container-type:inline-size;min-width:0;padding:16px;border-radius:14px}\n.pg-root *{box-sizing:border-box}.pg-root strong{font-weight:650}.pg-root p,.pg-root small,.pg-root th{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}.pg-root p{margin:6px 0 12px}\n.pg-root .pg-line,.pg-root label{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.pg-root .pg-line{margin:9px 0}.pg-root .pg-head{margin-top:0;gap:12px}.pg-head strong{font-size:18px}.pg-head b,.pg-root td[data-state=allow]{color:var(--brand)}.pg-head button{margin-inline-start:auto;font-size:18px}.pg-grow{flex:1}\n.pg-root input:not([type=checkbox]),.pg-root select,.pg-root textarea,.pg-root .pg-btn{font:inherit;color:inherit;min-height:32px;background:transparent;border:1px solid var(--edge);border-radius:8px;padding:4px 9px;max-width:100%}\n.pg-root input[type=checkbox]{accent-color:var(--brand);width:15px;height:15px;margin:0}.pg-root select option{background:var(--dsw-alias-bg-module-platform,Canvas)}.pg-root .pg-btn,.pg-root select,.pg-root tr{cursor:pointer}.pg-root :disabled{opacity:.52;cursor:default}\n.pg-root .pg-btn:hover:not(:disabled),.pg-root tbody tr:hover,.pg-root tr[data-selected=true]{background:var(--soft)}.pg-root button.pg-active:not(:disabled){background:var(--brand);border-color:var(--brand);color:var(--dsw-alias-label-primary-foreground,HighlightText)}.pg-root :focus-visible{outline:2px solid var(--brand);outline-offset:1px}\n.pg-root .pg-review{border-inline-start:3px solid var(--brand);padding-inline-start:12px;margin-block:12px;min-width:0}\n.pg-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(335px,34%);gap:14px}.pg-scroll,.pg-root aside,.pg-root .pg-box{border:1px solid var(--edge);border-radius:12px;min-width:0}.pg-root aside,.pg-root .pg-box{padding:12px;overflow-wrap:anywhere}.pg-scroll{overflow:auto;max-height:54vh}\n.pg-root table{border-collapse:separate;border-spacing:0;width:100%;font:inherit}.pg-root td,.pg-root th{border-bottom:1px solid var(--edge);text-align:start;padding:8px 7px;white-space:nowrap}.pg-root th{position:sticky;top:0;background:var(--dsw-alias-bg-module-platform,Canvas);z-index:1}.pg-root td label{display:inline-flex;vertical-align:middle}.pg-root button.pg-name{border:0;min-height:26px;text-align:start;max-width:200px;white-space:normal;overflow-wrap:anywhere}.pg-root tr[data-selected=true] .pg-name{font-weight:650;color:var(--brand)}\n.pg-root .pg-guide{padding:0 12px}.pg-guide summary{font-weight:600;color:var(--brand)}.pg-guide dl{margin:6px 0 12px}.pg-guide dl>div{display:grid;grid-template-columns:minmax(78px,22%) 1fr;gap:8px;padding:4px 0}.pg-guide dd{margin:0;color:var(--dsw-alias-label-secondary,CanvasText)}\n.pg-root td[data-state=unset],.pg-root .pg-columns{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}.pg-root .pg-columns span:last-child{text-align:end}\n.pg-root .pg-setting{border-top:1px solid var(--edge);padding:7px 0}.pg-setting small{display:block;margin-top:3px}.pg-root .pg-rule{display:grid;align-items:center;grid-template-columns:1fr minmax(105px,2.3fr) 1fr;gap:5px}.pg-root .pg-rule select{min-width:0;width:100%}.pg-rule b{text-align:end;font-size:12px}.pg-root fieldset{margin:10px 0;border:1px solid var(--edge);border-radius:9px;display:flex;flex-wrap:wrap;gap:9px;min-width:0}.pg-root legend{padding:0 4px}.pg-root textarea{display:block;width:100%;resize:vertical}.pg-root pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:var(--soft);border-radius:8px;padding:9px;margin:7px 0}\n@container (max-width:890px){.pg-layout{grid-template-columns:minmax(0,1fr)}.pg-scroll{max-height:29vh}.pg-root .pg-head strong{font-size:16px}}\n.pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}\n.pg-root .pg-example{margin-block:10px;border-inline-start:3px solid var(--brand)}\n.pg-root .pg-excerpts>div{flex:1 0 100%;min-width:0;max-height:22vh;overflow:auto}\n.pg-root .pg-excerpts .pg-range{flex:1 1 100%;min-width:0;flex-wrap:wrap;cursor:text}\n.pg-root .pg-range textarea{flex:1 1 160px;min-width:0}\n.pg-root .pg-excerpts label{align-items:baseline;flex-wrap:nowrap;padding:4px;cursor:pointer}\n.pg-root .pg-excerpts label:hover{background:var(--soft)}.pg-root .pg-excerpts input{flex-shrink:0}\n.pg-root .pg-excerpts span{white-space:pre-wrap;overflow-wrap:anywhere}.pg-grants select{max-width:100%}\n.pg-root .pg-mask-fields label{flex:1 1 220px;min-width:0}\n";
+  var style_default = ".pg-dialog,.pg-root {color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-module-platform,Canvas);text-align:start;font:normal 13px/1.55 system-ui,sans-serif;white-space:normal}\n.pg-dialog{width:min(1160px,95vw);max-height:90dvh;margin:auto;padding:0;border:1px solid var(--dsw-alias-border-l3,GrayText);border-radius:18px;overflow:auto}\n.pg-dialog::backdrop{background:color-mix(in srgb,CanvasText 24%,transparent)}\n.pg-root{--edge:var(--dsw-alias-border-l3,GrayText);--brand:var(--dsw-alias-brand-primary,Highlight);--soft:var(--dsw-alias-interactive-bg-hover,ButtonFace);container-type:inline-size;min-width:0;padding:16px;border-radius:14px}\n.pg-root *{box-sizing:border-box}.pg-root strong{font-weight:650}.pg-root p,.pg-root small,.pg-root th{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}.pg-root p{margin:6px 0 12px}\n.pg-root .pg-line,.pg-root label{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.pg-root .pg-line{margin:9px 0}.pg-root .pg-head{margin-top:0;gap:12px}.pg-head strong{font-size:18px}.pg-head b,.pg-root td[data-state=allow]{color:var(--brand)}.pg-root .pg-head .pg-btn{display:inline-flex;align-items:center;gap:9px;margin-inline-start:auto;white-space:nowrap}\n.pg-head .pg-btn span{font-size:19px;line-height:1}\n.pg-root .pg-body{min-width:0}\n@media (min-height:420px){\n  .pg-dialog .pg-root{display:flex;flex-direction:column;box-sizing:border-box;max-height:inherit;padding:0}\n  .pg-dialog .pg-head{flex:none;margin:0;padding:12px 16px;border-bottom:1px solid var(--edge)}\n  .pg-dialog .pg-body{min-height:0;overflow:auto;padding:12px 16px 16px}\n}\n.pg-grow{flex:1}\n.pg-root input:not([type=checkbox]),.pg-root select,.pg-root textarea,.pg-root .pg-btn{font:inherit;color:inherit;min-height:32px;background:transparent;border:1px solid var(--edge);border-radius:8px;padding:4px 9px;max-width:100%}\n.pg-root input[type=checkbox]{accent-color:var(--brand);width:15px;height:15px;margin:0}.pg-root select option{background:var(--dsw-alias-bg-module-platform,Canvas)}.pg-root .pg-btn,.pg-root select,.pg-root tr{cursor:pointer}.pg-root :disabled{opacity:.52;cursor:default}\n.pg-root .pg-btn:hover:not(:disabled),.pg-root tbody tr:hover,.pg-root tr[data-selected=true]{background:var(--soft)}.pg-root button.pg-active:not(:disabled){background:var(--brand);border-color:var(--brand);color:var(--dsw-alias-label-primary-foreground,HighlightText)}.pg-root :focus-visible{outline:2px solid var(--brand);outline-offset:1px}\n.pg-root .pg-review{border-inline-start:3px solid var(--brand);padding-inline-start:12px;margin-block:12px;min-width:0}\n.pg-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(335px,34%);gap:14px}.pg-scroll,.pg-root aside,.pg-root .pg-box{border:1px solid var(--edge);border-radius:12px;min-width:0}.pg-root aside,.pg-root .pg-box{padding:12px;overflow-wrap:anywhere}.pg-scroll{overflow:auto;scroll-padding-block-start:42px}\n.pg-root .pg-resource-title{margin-block:0 8px;min-height:20px}\n/* The editor sets the grid row height. The resource table scrolls inside it. */\n@container (width > 890px){\n  .pg-layout>.pg-scroll{contain:size;align-self:stretch;min-height:0}\n  .pg-layout>.pg-scroll:only-child{grid-column:1/-1;contain:none}\n}\n.pg-root table{border-collapse:separate;border-spacing:0;width:100%;font:inherit}.pg-root td,.pg-root th{border-bottom:1px solid var(--edge);text-align:start;padding:8px 7px;white-space:nowrap}.pg-root th{position:sticky;top:0;background:var(--dsw-alias-bg-module-platform,Canvas);z-index:1}.pg-root td label{display:inline-flex;vertical-align:middle}.pg-root button.pg-name{border:0;min-height:26px;text-align:start;max-width:200px;white-space:normal;overflow-wrap:anywhere}.pg-root tr[data-selected=true] .pg-name{font-weight:650;color:var(--brand)}\n.pg-root .pg-guide{padding:0 12px}.pg-guide summary{font-weight:600;color:var(--brand)}.pg-guide dl{margin:6px 0 12px}.pg-guide dl>div{display:grid;grid-template-columns:minmax(78px,22%) 1fr;gap:8px;padding:4px 0}.pg-guide dd{margin:0;color:var(--dsw-alias-label-secondary,CanvasText)}\n.pg-root td[data-state=unset],.pg-root .pg-columns{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}.pg-root .pg-columns span:last-child{text-align:end}\n.pg-root .pg-setting{border-top:1px solid var(--edge);padding:7px 0}.pg-setting small{display:block;margin-top:3px}.pg-root .pg-rule{display:grid;align-items:center;grid-template-columns:1fr minmax(105px,2.3fr) 1fr;gap:5px}.pg-root .pg-rule select{min-width:0;width:100%}.pg-rule b{text-align:end;font-size:12px}.pg-root fieldset{margin:10px 0;border:1px solid var(--edge);border-radius:9px;display:flex;flex-wrap:wrap;gap:9px;min-width:0}.pg-root legend{padding:0 4px}.pg-root textarea{display:block;width:100%;resize:vertical}.pg-root pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:var(--soft);border-radius:8px;padding:9px;margin:7px 0}\n@container (max-width:890px){.pg-layout{grid-template-columns:minmax(0,1fr)}.pg-scroll{max-height:29vh}.pg-root .pg-head strong{font-size:16px}}\n.pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}\n.pg-root .pg-example{margin-block:10px;border-inline-start:3px solid var(--brand)}\n.pg-root .pg-excerpts>div{flex:1 0 100%;min-width:0;max-height:22vh;overflow:auto}\n.pg-root .pg-excerpts .pg-range{flex:1 1 100%;min-width:0;flex-wrap:wrap;cursor:text}\n.pg-root .pg-range textarea{flex:1 1 160px;min-width:0}\n.pg-root .pg-excerpts label{align-items:baseline;flex-wrap:nowrap;padding:4px;cursor:pointer}\n.pg-root .pg-excerpts label:hover{background:var(--soft)}.pg-root .pg-excerpts input{flex-shrink:0}\n.pg-root .pg-excerpts span{white-space:pre-wrap;overflow-wrap:anywhere}.pg-grants select{max-width:100%}\n.pg-root .pg-mask-fields label{flex:1 1 220px;min-width:0}\n.pg-root .pg-work{max-width:840px;margin-inline:auto;overflow-wrap:anywhere}\n.pg-work strong{font-size:16px}.pg-root .pg-work fieldset,.pg-root .pg-clock{display:grid;gap:14px;padding:14px}\n.pg-root .pg-work label:not(:has(input[type=checkbox])),.pg-root .pg-clock label{display:grid;grid-template-columns:minmax(95px,26%) minmax(0,1fr);align-items:center;min-width:0}\n.pg-work input:not([type=checkbox]),.pg-clock select,.pg-clock input{width:100%;min-width:0}\n.pg-root .pg-clock{background:var(--soft);border-radius:9px;min-width:0;gap:9px}\n.pg-root .pg-time{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}\n.pg-root .pg-value{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}\n.pg-root .pg-lab{margin-top:16px;border-top:1px solid var(--edge);padding-block-start:4px}\n.pg-root .pg-guide[open]{flex:1 1 100%}.pg-root .pg-guide summary{margin-block:5px}\n@container (max-width:550px){.pg-root .pg-work label:not(:has(input[type=checkbox])),.pg-root .pg-clock label{grid-template-columns:minmax(0,1fr)}.pg-root .pg-clock{padding:8px}}\n.pg-root .pg-head .pg-btn + .pg-btn{margin-inline-start:0}\n.pg-inherited dl>div{display:grid;grid-template-columns:minmax(90px,26%) 1fr;gap:8px;margin-block:5px}\n.pg-inherited dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}\n.pg-root .pg-work fieldset{grid-template-columns:minmax(0,1fr)}\n";
 
   // src/client.jsx
   var id = "dsh-privacy-guard";
@@ -1206,6 +1460,7 @@
       function Button({ children, active, ...props }) {
         return /* @__PURE__ */ React.createElement("button", { type: "button", className: active ? "pg-btn pg-active" : "pg-btn", ...props }, children);
       }
+      const { WorkPanel, ClockFields, useClock } = workComponents(React, Button);
       function NumberField({ t, value, change: change2 }) {
         const [typing, setTyping] = useState(null);
         const text = typing && Object.is(typing.value, value) ? typing.text : numericText(value);
@@ -1251,10 +1506,10 @@
           return /* @__PURE__ */ React.createElement("fieldset", { key: i }, /* @__PURE__ */ React.createElement("legend", null, i + 1), /* @__PURE__ */ React.createElement("input", { value: row.name, "aria-label": t("field"), placeholder: t("field"), maxLength: 40, onChange: (e) => editRow(i, { name: e.target.value }) }), /* @__PURE__ */ React.createElement(Pick, { t, label: t("view"), options: ["MOCK", "EMPTY", "HIDDEN"], value: row.view, set: (view) => editRow(i, sampleView(row, view)) }), row.view !== "HIDDEN" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Pick, { t, label: t("sampleKind"), options: ["text", "number", "boolean", "date", "enum", "array"], value: type, set: (k) => editRow(i, sampleType(row, k)) }), row.view === "MOCK" && (type === "boolean" ? /* @__PURE__ */ React.createElement(Pick, { t, label: t("sampleValue"), options: ["yes", "no"], empty: typeof row.value === "boolean" ? void 0 : "—", value: typeof row.value !== "boolean" ? "" : row.value ? "yes" : "no", set: (v) => editRow(i, { value: v === void 0 ? void 0 : v === "yes" }) }) : type === "enum" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("input", { "aria-label": t("options"), placeholder: t("options"), value: options.join(","), onChange: (e) => editRow(i, { options: e.target.value.split(","), value: void 0 }) }), /* @__PURE__ */ React.createElement("select", { "aria-label": t("sampleValue"), value, onChange: (e) => editRow(i, { value: e.target.value }) }, /* @__PURE__ */ React.createElement("option", { value: "" }, "—"), options.map((o, j) => /* @__PURE__ */ React.createElement("option", { key: j, value: o }, o)))) : type === "array" ? /* @__PURE__ */ React.createElement("small", null, t("listValue")) : type === "number" ? /* @__PURE__ */ React.createElement(NumberField, { t, value: row.value, change: (value2) => editRow(i, { value: value2 }) }) : /* @__PURE__ */ React.createElement("input", { "aria-label": t("sampleValue"), type: type === "date" ? type : "text", placeholder: t("sampleValue"), value, maxLength: 512, onChange: (e) => editRow(i, { value: e.target.value }) })), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: row.share === true, onChange: (e) => editRow(i, { share: e.target.checked }) }), t("share"))), /* @__PURE__ */ React.createElement(Button, { onClick: () => save(rows.filter((_, j) => i !== j)) }, t("remove")));
         }), /* @__PURE__ */ React.createElement(Button, { disabled: rows.length >= 32, onClick: () => save([...rows, { name: "", type: "text", view: "MOCK", value: "", share: false }]) }, t("addField")));
       }
-      function Editor({ t, item, parent, rule, result, patch, restore, mock, setMock, test, remove, local }) {
+      function Editor({ t, item, parent, rule, result, patch, restore, mock, clockData, setMock, test, remove, local: local2 }) {
         const fixed = noSendDemo(item.id);
         const purposes = result.purposes ?? [];
-        return /* @__PURE__ */ React.createElement("aside", null, /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement("strong", null, nameOf(item, t)), /* @__PURE__ */ React.createElement("small", null, item.kind && t(item.kind), " ", item.path)), /* @__PURE__ */ React.createElement("p", null, t((item.kind ? "custom" : item.id) + "Help")), /* @__PURE__ */ React.createElement("div", { className: "pg-rule pg-columns" }, /* @__PURE__ */ React.createElement("span", null, t("fieldLabel")), /* @__PURE__ */ React.createElement("span", null, t("currentValue")), /* @__PURE__ */ React.createElement("span", null, t("effective"))), ["view", ...actions].map((k) => {
+        return /* @__PURE__ */ React.createElement("aside", null, /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-resource-title" }, /* @__PURE__ */ React.createElement("strong", null, nameOf(item, t)), /* @__PURE__ */ React.createElement("small", null, item.kind && t(item.kind), " ", item.path)), /* @__PURE__ */ React.createElement("div", { className: "pg-rule pg-columns" }, /* @__PURE__ */ React.createElement("span", null, t("fieldLabel")), /* @__PURE__ */ React.createElement("span", null, t("currentValue")), /* @__PURE__ */ React.createElement("span", null, t("effective"))), ["view", ...actions].map((k) => {
           const disabled = k === "send" && (fixed || result.hard);
           return /* @__PURE__ */ React.createElement("div", { key: k, className: "pg-setting" }, /* @__PURE__ */ React.createElement("label", { className: "pg-rule" }, /* @__PURE__ */ React.createElement("span", null, t(k)), /* @__PURE__ */ React.createElement(
             Pick,
@@ -1264,21 +1519,27 @@
               disabled,
               options: k === "view" ? modes : choices,
               value: rule[k],
-              empty: local ? t("inherit") + " · " + format(parent[k], t) : t("unset"),
+              empty: local2 ? t("inherit") + " · " + format(parent[k], t) : t("unset"),
               set: (v) => patch(k, v)
             }
-          ), /* @__PURE__ */ React.createElement("b", null, format(result[k], t))), /* @__PURE__ */ React.createElement("small", null, t(k === "send" && fixed ? "noSendDemo" : k + "Help")), (k === "read" || k === "send") && !disabled && result[k] && result[k] !== "deny" && !result.view && /* @__PURE__ */ React.createElement("small", null, t("needView")), k === "send" && !disabled && result.send && result.send !== "deny" && !purposes.length && /* @__PURE__ */ React.createElement("small", null, t("needsPurpose")), k === "view" && result.view && /* @__PURE__ */ React.createElement("small", null, t(result.view), " · ", t(result.view + "Help")));
-        }), !fixed && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", disabled: !!parent.hard, checked: !!result.hard, onChange: (e) => patch("hard", e.target.checked || void 0) }), t("hard")), /* @__PURE__ */ React.createElement("small", null, t(parent.hard ? "blocked" : "hardHelp")), /* @__PURE__ */ React.createElement("fieldset", { disabled: !!result.hard }, /* @__PURE__ */ React.createElement("legend", null, t("purposes"), " · ", format(result.purposes, t)), /* @__PURE__ */ React.createElement("small", null, t(local && rule.purposes?.length === 0 ? "excludePurposes" : "purposesHelp")), uses.map((u) => /* @__PURE__ */ React.createElement("label", { key: u, title: t(u + "Help") }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: purposes.includes(u), onChange: (e) => patch("purposes", togglePurpose(purposes, parent.purposes, u, e.target.checked)) }), t(u))), rule.purposes && /* @__PURE__ */ React.createElement(Button, { onClick: () => patch("purposes", void 0) }, t(local ? "inherit" : "unsetPurpose")))), result.view === "MOCK" && /* @__PURE__ */ React.createElement("div", { className: "pg-stack" }, t("mock"), item.kind === "table" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t("tableHelp")), /* @__PURE__ */ React.createElement(SampleFields, { ...{ t, mock, setMock } }), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, t("raw")), /* @__PURE__ */ React.createElement("textarea", { "aria-label": t("raw"), rows: 10, maxLength: 8192, value: mock, onChange: (e) => setMock(e.target.value) }))) : /* @__PURE__ */ React.createElement("textarea", { "aria-label": t("mock"), rows: 2, maxLength: 8192, value: mock, onChange: (e) => setMock(e.target.value) })), /* @__PURE__ */ React.createElement("small", null, t("previewHint"), " · ", format(result.view, t)), /* @__PURE__ */ React.createElement("pre", null, result.read === "allow" ? !result.view ? t("needView") : sampleOf(item, result, mock) ?? t("noSample") : format(result.read, t)), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: restore }, t(local ? "restore" : "revert")), test && /* @__PURE__ */ React.createElement(Button, { onClick: test }, t("test")), remove && /* @__PURE__ */ React.createElement(Button, { onClick: remove }, t("remove"))));
+          ), /* @__PURE__ */ React.createElement("b", null, format(result[k], t))), k === "send" && fixed && /* @__PURE__ */ React.createElement("small", null, t("noSendDemo")), (k === "read" || k === "send") && !disabled && result[k] && result[k] !== "deny" && !result.view && /* @__PURE__ */ React.createElement("small", null, t("needView")), k === "send" && !disabled && result.send && result.send !== "deny" && !purposes.length && /* @__PURE__ */ React.createElement("small", null, t("needsPurpose")));
+        }), !fixed && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", disabled: !!parent.hard, checked: !!result.hard, onChange: (e) => patch("hard", e.target.checked || void 0) }), t("hard")), parent.hard && /* @__PURE__ */ React.createElement("small", null, t("blocked")), /* @__PURE__ */ React.createElement("fieldset", { disabled: !!result.hard }, /* @__PURE__ */ React.createElement("legend", null, t("purposes"), " · ", format(result.purposes, t)), local2 && rule.purposes?.length === 0 && /* @__PURE__ */ React.createElement("small", null, t("excludePurposes")), uses.map((u) => /* @__PURE__ */ React.createElement("label", { key: u, title: t(u + "Help") }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: purposes.includes(u), onChange: (e) => patch("purposes", togglePurpose(purposes, parent.purposes, u, e.target.checked)) }), t(u))), rule.purposes && /* @__PURE__ */ React.createElement(Button, { onClick: () => patch("purposes", void 0) }, t(local2 ? "inherit" : "unsetPurpose")))), result.view === "MOCK" && /* @__PURE__ */ React.createElement("div", { className: "pg-stack" }, t("mock"), item.id === "clock" ? /* @__PURE__ */ React.createElement(ClockFields, { t, data: clockData, change: setMock }) : item.kind === "table" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t("tableHelp")), /* @__PURE__ */ React.createElement(SampleFields, { ...{ t, mock, setMock } }), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, t("raw")), /* @__PURE__ */ React.createElement("textarea", { "aria-label": t("raw"), rows: 10, maxLength: 8192, value: mock, onChange: (e) => setMock(e.target.value) }))) : /* @__PURE__ */ React.createElement("textarea", { "aria-label": t("mock"), rows: 2, maxLength: 8192, value: mock, onChange: (e) => setMock(e.target.value) })), /* @__PURE__ */ React.createElement("small", null, t("previewHint"), " · ", format(result.view, t)), /* @__PURE__ */ React.createElement("pre", null, result.read === "allow" ? !result.view ? t("needView") : sampleOf(item, result, mock) ?? t("noSample") : format(result.read, t)), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: restore }, t(local2 ? "restore" : "revert")), test && /* @__PURE__ */ React.createElement(Button, { onClick: test }, t("test")), remove && /* @__PURE__ */ React.createElement(Button, { onClick: remove }, t("remove"))));
       }
       function SettingGuide({ t }) {
         const describe = (keys2) => /* @__PURE__ */ React.createElement("dl", null, keys2.map((k) => /* @__PURE__ */ React.createElement("div", { key: k }, /* @__PURE__ */ React.createElement("dt", null, t(k)), /* @__PURE__ */ React.createElement("dd", null, t(k + "Help")))));
         return /* @__PURE__ */ React.createElement("details", { className: "pg-guide pg-box" }, /* @__PURE__ */ React.createElement("summary", null, t("helpTitle")), describe(["unset", ...choices]), /* @__PURE__ */ React.createElement("strong", null, t("viewOptions")), describe(modes), /* @__PURE__ */ React.createElement("strong", null, t("purposeHint")), describe(uses));
       }
-      function MaskPanel({ t, close }) {
+      function MaskPanel({ t, close, hasInput }) {
         const [input, setInput] = useState("");
         const [target, setTarget] = useState("");
         const [alias, setAlias] = useState("");
         const [result, showResult] = useState(null);
+        React.useLayoutEffect(() => {
+          hasInput.current = Boolean(input || target || alias);
+          return () => {
+            hasInput.current = false;
+          };
+        }, [input, target, alias, hasInput]);
         function field(label, value, set, rows) {
           return /* @__PURE__ */ React.createElement("label", null, t(label), /* @__PURE__ */ React.createElement(
             "textarea",
@@ -1331,8 +1592,8 @@
         useEffect(() => {
           if (!grants.some((g) => Number.isFinite(g.until))) return;
           const timer = setInterval(() => {
-            const live = expire(grants, null);
-            if (live.length !== grants.length) {
+            const live2 = expire(grants, null);
+            if (live2.length !== grants.length) {
               update((current) => expire(current, null));
               noteExpiry(true);
             } else tick((n) => n + 1);
@@ -1341,7 +1602,7 @@
         }, [grants]);
         const outbound = q.action === "send";
         const lines = outbound ? excerpts(item, result, mock) : [];
-        const { part, sample } = outbound ? outboundSample(item, result, mock, selected) : { part: null, sample: sampleOf(item, result, mock) };
+        const { part, sample: live } = outbound ? outboundSample(item, result, mock, selected) : { part: null, sample: sampleOf(item, result, mock) };
         const query = {
           workspace: space,
           task: "demo",
@@ -1352,6 +1613,7 @@
           purpose: outbound ? q.purpose : null,
           part
         };
+        const sample = approvedClock(result, query, live, grants);
         const decision2 = decide(result, query, sample, grants);
         const eligible = ["deny", "ask"].includes(decision2);
         const permitted = ["allow", "granted"].includes(decision2);
@@ -1396,7 +1658,7 @@
           }
         )), invalidRange && /* @__PURE__ */ React.createElement("small", { role: "alert" }, t("rangeInvalid")), /* @__PURE__ */ React.createElement("div", null, lines.map(({ line, text }) => /* @__PURE__ */ React.createElement("label", { key: line }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: selectedLines.has(line), onChange: (e) => {
           pickLines(e.target.checked ? [...selected, line].sort((a, b) => a - b) : selected.filter((n) => n !== line));
-        } }), /* @__PURE__ */ React.createElement("span", null, line, " · ", text)))), /* @__PURE__ */ React.createElement(Button, { disabled: !range, onClick: () => pickLines([]) }, t("clearSelection"))), /* @__PURE__ */ React.createElement("div", { className: "pg-box" }, /* @__PURE__ */ React.createElement("div", { role: "status", "aria-atomic": "true" }, receipt && /* @__PURE__ */ React.createElement("div", { className: "pg-review" }, t(receipt)), /* @__PURE__ */ React.createElement("strong", null, t("nextDecision"), " · ", t(decision2))), decision2 === "unknownTarget" && /* @__PURE__ */ React.createElement("p", null, t("chooseDemo")), decision2 === "granted" && /* @__PURE__ */ React.createElement("p", null, t("executeHint")), decision2 === "unset" && /* @__PURE__ */ React.createElement("p", null, t("unsetHelp")), eligible && /* @__PURE__ */ React.createElement("p", null, t(decision2 === "ask" ? "approveHere" : "denyHelp")), outbound && (eligible || permitted) && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t("payload"), " · ", t(q.target), " · ", t(q.purpose), " · ", part && t("lineNumbers") + " " + part + " · ", new TextEncoder().encode(sample).length, " ", t("previewSize")), /* @__PURE__ */ React.createElement("pre", { tabIndex: 0 }, sample)), !outbound && permitted && q.action === "read" && /* @__PURE__ */ React.createElement("pre", { tabIndex: 0 }, sample), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, eligible && /* @__PURE__ */ React.createElement(React.Fragment, null, control("duration", Object.keys(durations)), /* @__PURE__ */ React.createElement(Button, { active: true, onClick: approve }, t("approve"))), /* @__PURE__ */ React.createElement(Button, { disabled: !permitted, active: permitted, onClick: run }, t("execute")), configure && !permitted && /* @__PURE__ */ React.createElement(Button, { onClick: configure }, t("editRule")))), /* @__PURE__ */ React.createElement("h3", null, t("grants"), " · ", grants.length), expired && /* @__PURE__ */ React.createElement("p", { role: "status" }, t("elapsed")), !grants.length && /* @__PURE__ */ React.createElement("p", null, t("noGrants")), grants.map((g) => /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box", key: g.key }, /* @__PURE__ */ React.createElement("strong", null, nameOf(items.find((x) => x.id === g.q.id), t)), [g.q.tool, g.q.action, g.q.target, g.q.purpose, g.duration].filter(Boolean).map((k) => t(k)).join(" · "), g.q.part && /* @__PURE__ */ React.createElement("span", null, t("lineNumbers"), " ", g.q.part), Number.isFinite(g.until) && /* @__PURE__ */ React.createElement("span", null, t("remaining"), " ", remainingTime(g.until)), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+        } }), /* @__PURE__ */ React.createElement("span", null, line, " · ", text)))), /* @__PURE__ */ React.createElement(Button, { disabled: !range, onClick: () => pickLines([]) }, t("clearSelection"))), /* @__PURE__ */ React.createElement("div", { className: "pg-box" }, /* @__PURE__ */ React.createElement("div", { role: "status", "aria-atomic": "true" }, receipt && /* @__PURE__ */ React.createElement("div", { className: "pg-review" }, t(receipt)), /* @__PURE__ */ React.createElement("strong", null, t("nextDecision"), " · ", t(decision2))), decision2 === "unknownTarget" && /* @__PURE__ */ React.createElement("p", null, t("chooseDemo")), decision2 === "granted" && /* @__PURE__ */ React.createElement("p", null, t(item.id === "clock" && result.view === "MOCK" && ["read", "send"].includes(q.action) ? "clockSnapshot" : "executeHint")), decision2 === "unset" && /* @__PURE__ */ React.createElement("p", null, t("unsetHelp")), eligible && /* @__PURE__ */ React.createElement("p", null, t(decision2 === "ask" ? "approveHere" : "denyHelp")), outbound && (eligible || permitted) && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t("payload"), " · ", t(q.target), " · ", t(q.purpose), " · ", part && t("lineNumbers") + " " + part + " · ", new TextEncoder().encode(sample).length, " ", t("previewSize")), /* @__PURE__ */ React.createElement("pre", { tabIndex: 0 }, sample)), !outbound && permitted && q.action === "read" && /* @__PURE__ */ React.createElement("pre", { tabIndex: 0 }, sample), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, eligible && /* @__PURE__ */ React.createElement(React.Fragment, null, control("duration", Object.keys(durations)), /* @__PURE__ */ React.createElement(Button, { active: true, onClick: approve }, t("approve"))), /* @__PURE__ */ React.createElement(Button, { disabled: !permitted, active: permitted, onClick: run }, t("execute")), configure && !permitted && /* @__PURE__ */ React.createElement(Button, { onClick: configure }, t("editRule")))), /* @__PURE__ */ React.createElement("h3", null, t("grants"), " · ", grants.length), expired && /* @__PURE__ */ React.createElement("p", { role: "status" }, t("elapsed")), !grants.length && /* @__PURE__ */ React.createElement("p", null, t("noGrants")), grants.map((g) => /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box", key: g.key }, /* @__PURE__ */ React.createElement("strong", null, nameOf(items.find((x) => x.id === g.q.id), t)), [g.q.tool, g.q.action, g.q.target, g.q.purpose, g.duration].filter(Boolean).map((k) => t(k)).join(" · "), g.q.part && /* @__PURE__ */ React.createElement("span", null, t("lineNumbers"), " ", g.q.part), Number.isFinite(g.until) && /* @__PURE__ */ React.createElement("span", null, t("remaining"), " ", remainingTime(g.until)), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
           update(expire(grants, g.key));
           noteExpiry(false);
           show("revoked");
@@ -1412,7 +1674,7 @@
         return renderReview(renderFactorySlot, "conversation.approval.card", request, backup);
       }
       let sequence = 0;
-      function Review({ t, session, renderFactorySlot, subject, local, allow, reject }) {
+      function Review({ t, session, renderFactorySlot, subject, local: local2, allow, reject }) {
         const [requestKey] = useState(() => id + ":review:" + ++sequence);
         const current = useRef(null);
         React.useLayoutEffect(() => {
@@ -1424,7 +1686,7 @@
           requestKey,
           subject: { name: subject },
           title: t("riskPrompt"),
-          description: t(local ? "riskLocal" : "riskGlobal") + " " + t("riskDetail"),
+          description: t(local2 ? "riskLocal" : "riskGlobal") + " " + t("riskDetail"),
           allowLabel: t("riskAllow"),
           canAnswer: () => current.current?.canAnswer() === true,
           onAllow: async () => current.current?.onAllow(),
@@ -1433,13 +1695,13 @@
         const backup = /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("strong", null, subject), " · ", /* @__PURE__ */ React.createElement("small", null, t("riskFallback")), /* @__PURE__ */ React.createElement("p", null, request.title, " ", request.description), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: request.onReject }, t("riskReject")), /* @__PURE__ */ React.createElement(Button, { active: true, onClick: request.onAllow }, request.allowLabel)));
         return session ? renderReview(renderFactorySlot, reviewSlot, { expectedSession: session, request, backup }, backup) : backup;
       }
-      function Center({ t, space, onClose, session, renderFactorySlot, editors, scopeKey, spaces }) {
+      function Center({ t, space, onClose, modal, openSettings, session, renderFactorySlot, editors, scopeKey, spaces }) {
         const diff = useRef(null);
         const [revision, bump] = useState(0);
         const keyFor = (tab2) => tab2 === "global" ? globalKey : globalKey + ":" + encodeURIComponent(space.workspaceId);
         const [initial] = useState(() => resumeEditor(editors, scopeKey, (k) => load(keyFor(k))));
         const [tab, switchTab] = useState(initial.tab);
-        const local = tab !== "global";
+        const local2 = tab !== "global";
         const key = keyFor(tab);
         const [saved, baseline] = useState(initial.saved);
         const [history, setHistory] = useState(() => initial.history ?? editHistory(saved.draft));
@@ -1448,7 +1710,7 @@
         const [conflict, setConflict] = useState(!!initial.conflict);
         const message = conflict ? "conflict" : notice;
         const [active, select] = useState(initial.active ?? "workspace");
-        const [checked, check2] = useState([]);
+        const [checked, check3] = useState([]);
         const [category, filter] = useState("all");
         const [source, scope] = useState("check");
         const [search, find] = useState("");
@@ -1461,23 +1723,24 @@
         React.useLayoutEffect(() => {
           rememberEditor(editors, scopeKey, { tab, saved, history, active, mocks, text });
         }, [editors, scopeKey, tab, saved, history, active, mocks, text]);
+        const clockValue = useClock(mocks.clock?.clock);
         const otherEdits = [...editors.keys()].filter((k) => k !== scopeKey).length;
         const impact = React.useMemo(() => {
-          if (local || panel !== "diff" || saved.failed || equal(saved.draft, draft)) return null;
+          if (local2 || panel !== "diff" || saved.failed || equal(saved.draft, draft)) return null;
           try {
             const rows2 = workspaceSnapshot(localStorage, globalKey);
             return { rows: rows2, risks: workspaceRisks(rows2, saved.draft, draft) };
           } catch {
             return { failed: true, risks: [] };
           }
-        }, [local, panel, saved, draft]);
+        }, [local2, panel, saved, draft]);
         useEffect(() => {
           const externalChange = (e) => {
-            if (e.key === null || e.key === key || e.key === globalKey || !local && panel === "diff" && e.key.startsWith(globalKey + ":")) setConflict(true);
+            if (e.key === null || e.key === key || e.key === globalKey || !local2 && panel === "diff" && e.key.startsWith(globalKey + ":")) setConflict(true);
           };
           window.addEventListener("storage", externalChange);
           return () => window.removeEventListener("storage", externalChange);
-        }, [key, local, panel]);
+        }, [key, local2, panel]);
         const [action, choose] = useState("send");
         const [value, pick] = useState("");
         const dirty = !equal(saved.draft, draft) || Boolean(saved.stale?.length);
@@ -1490,20 +1753,36 @@
           setHistory(editHistory(data.draft));
           notify(null);
           open("");
-          check2([]);
+          check3([]);
           filter("all");
           scope("check");
           find("");
           pick("");
         }
+        const maskInput = useRef(false);
         const transient = Boolean(text || Object.keys(mocks).length);
         const close = () => {
-          if (otherEdits || transient) {
+          if (otherEdits || transient || maskInput.current) {
             if (!window.confirm(t("discardAll"))) return;
           } else if (dirty && !window.confirm(t("discard"))) return;
           onClose();
+          return true;
         };
-        if (saved.failed) return /* @__PURE__ */ React.createElement("div", { role: "alert" }, t("error"), /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload")), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+        const header = /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.8"), /* @__PURE__ */ React.createElement("b", null, t("notice")), modal && openSettings && /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+          if (close()) openSettings();
+        } }, t("workSettings")), onClose && /* @__PURE__ */ React.createElement(
+          Button,
+          {
+            "data-pg-close": "",
+            onClick: close,
+            "aria-label": t("close"),
+            "aria-keyshortcuts": modal ? "Escape" : void 0,
+            title: modal ? t("exitHint") : t("close")
+          },
+          modal && /* @__PURE__ */ React.createElement("small", null, t("exitHint")),
+          /* @__PURE__ */ React.createElement("span", { "aria-hidden": "true" }, "×")
+        ));
+        if (saved.failed) return /* @__PURE__ */ React.createElement(React.Fragment, null, header, /* @__PURE__ */ React.createElement("div", { className: "pg-body", role: "alert" }, t("error"), /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload")), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
           if (!window.confirm(t("checkClear"))) return;
           try {
             localStorage.removeItem(saved.failed);
@@ -1511,21 +1790,21 @@
           } catch {
             notify("error");
           }
-        } }, t("clear")), onClose && /* @__PURE__ */ React.createElement(Button, { "data-pg-close": "", onClick: close }, t("close")));
-        const parent = local ? saved.common : blank();
+        } }, t("clear"))));
+        const parent = local2 ? saved.common : blank();
         const items = resources(parent, draft);
         const effective = (x) => resolve(x, parent, draft);
-        const from = (x, layer = draft) => ruleSource(x.id, layer, parent, local);
+        const from = (x, layer = draft) => ruleSource(x.id, layer, parent, local2);
         const rows = items.filter((x) => (category === "all" || x.category === category) && (source === "check" || from(x, saved.draft) === source) && nameOf(x, t).toLowerCase().includes(search.trim().toLowerCase()));
         const { current, selected } = visibleSelection(rows, active, checked);
         const item = current || items[0];
         const result = effective(item);
         const rule = draft.rules[item.id] || {};
-        const mock = mocks[item.id] ?? (item.kind === "table" ? sampleTable : item.sample || "");
+        const mock = item.id === "clock" ? clockValue : mocks[item.id] ?? (item.kind === "table" ? sampleTable : item.sample || "");
         const changes = resources(parent, saved.draft).concat(items.filter((x) => draft.custom.some((c) => c.id === x.id) && !saved.draft.custom.some((c) => c.id === x.id))).flatMap((x) => {
           const before = saved.draft.rules[x.id] || {}, after = draft.rules[x.id] || {};
           const prefix = nameOf(x, t) + " · ";
-          const lines = fields.filter((k) => !equal(before[k], after[k])).map((k) => prefix + t(k) + "   " + format(before[k], t, local ? "inherit" : "unset") + " → " + format(after[k], t, local ? "inherit" : "unset"));
+          const lines = fields.filter((k) => !equal(before[k], after[k])).map((k) => prefix + t(k) + "   " + format(before[k], t, local2 ? "inherit" : "unset") + " → " + format(after[k], t, local2 ? "inherit" : "unset"));
           if (!items.some((i) => i.id === x.id)) lines.push(prefix + t("remove"));
           else if (draft.custom.some((c) => c.id === x.id) && !saved.draft.custom.some((c) => c.id === x.id)) lines.push(prefix + t("new"));
           return lines;
@@ -1555,14 +1834,14 @@
           setHistory(revise(history, action2));
           bump((n) => n + 1);
           notify(action2 === "undo" ? "undone" : "redone");
-          check2([]);
+          check3([]);
           if (panel !== "diff" && panel !== "example" && panel !== "mask") open("");
         }
         function clearFilters() {
           filter("all");
           scope("check");
           find("");
-          check2([]);
+          check3([]);
         }
         function preview() {
           open("diff");
@@ -1570,7 +1849,7 @@
         }
         function commit() {
           try {
-            if (conflict || impact?.failed || !local && !impact?.rows) return;
+            if (conflict || impact?.failed || !local2 && !impact?.rows) return;
             const next = saveDraft(localStorage, globalKey, key, saved, draft, impact?.rows);
             if (!next) return setConflict(true);
             baseline(next);
@@ -1587,7 +1866,7 @@
           delete rules[item.id];
           modify({ ...draft, rules, custom: remove ? draft.custom.filter((x) => x.id !== item.id) : draft.custom });
           if (remove) {
-            check2([]);
+            check3([]);
             select("workspace");
           }
         }
@@ -1609,32 +1888,32 @@
           }
         }
         const toggle = (k) => open(panel === k ? "" : k);
-        return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.7"), /* @__PURE__ */ React.createElement("b", null, t("notice")), onClose && /* @__PURE__ */ React.createElement(Button, { "data-pg-close": "", onClick: close, "aria-label": t("close") }, "×")), /* @__PURE__ */ React.createElement("p", null, t("boundary"), " ", space ? workspaceTitle(space) || space.workspaceId : t("noWorkspace")), /* @__PURE__ */ React.createElement("nav", { className: "pg-line" }, ["global", "local", "grants"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: tab === k, "aria-pressed": tab === k, disabled: !space && k !== "global", onClick: () => tab !== k && reset(k) }, t(k))), tab !== "grants" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement("small", { role: "status" }, dirty && t("dirty")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.past.length, onClick: () => step("undo") }, t("undo")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.future.length, onClick: () => step("redo") }, t("redo")), /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict, active: dirty, onClick: preview }, t(panel === "diff" ? "diff" : "save")))), otherEdits > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("pendingEditors"), " · ", otherEdits), saved.stale?.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("stale"), " · ", saved.stale.length), message && /* @__PURE__ */ React.createElement("div", { role: "status", className: "pg-box" }, t(message), " ", message === "conflict" && /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload"))), tab === "grants" ? !conflict && /* @__PURE__ */ React.createElement(Grants, { ...{ t, items, item, select, result, mock }, space: space.workspaceId, configure: () => reset("local") }) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, t(local ? "localHint" : "generalHint")), /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box" }, /* @__PURE__ */ React.createElement("strong", null, t("coverage")), /* @__PURE__ */ React.createElement("span", null, t("coverageOff")), /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement(Button, { active: panel === "mask", "aria-expanded": panel === "mask", onClick: () => toggle("mask") }, t(panel === "mask" ? "maskClose" : "maskTitle"))), panel === "mask" && /* @__PURE__ */ React.createElement(MaskPanel, { t, close: () => open("") }), /* @__PURE__ */ React.createElement(SettingGuide, { t }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { active: panel === "example", "aria-expanded": panel === "example", onClick: () => toggle("example") }, t("tryDocs")), ["new", "batch", "diff", "transfer"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: k === panel, onClick: () => toggle(k) }, t(k))), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+        return /* @__PURE__ */ React.createElement(React.Fragment, null, header, /* @__PURE__ */ React.createElement("div", { className: "pg-body" }, local2 && space && /* @__PURE__ */ React.createElement("strong", null, workspaceTitle(space) || space.workspaceId), /* @__PURE__ */ React.createElement("nav", { className: "pg-line" }, ["global", "local", "grants"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: tab === k, "aria-pressed": tab === k, disabled: !space && k !== "global", onClick: () => tab !== k && reset(k) }, t(k))), tab !== "grants" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement("small", { role: "status" }, dirty && t("dirty")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.past.length, onClick: () => step("undo") }, t("undo")), /* @__PURE__ */ React.createElement(Button, { disabled: !history.future.length, onClick: () => step("redo") }, t("redo")), /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict, active: dirty, onClick: preview }, t(panel === "diff" ? "diff" : "save")))), otherEdits > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("pendingEditors"), " · ", otherEdits), saved.stale?.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-box", role: "status" }, t("stale"), " · ", saved.stale.length), message && /* @__PURE__ */ React.createElement("div", { role: "status", className: "pg-box" }, t(message), " ", message === "conflict" && /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload"))), tab === "grants" ? !conflict && /* @__PURE__ */ React.createElement(Grants, { ...{ t, items, item, select, result, mock }, space: space.workspaceId, configure: () => reset("local") }) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(SettingGuide, { t }), /* @__PURE__ */ React.createElement("span", { className: "pg-grow" }), /* @__PURE__ */ React.createElement(Button, { active: panel === "mask", "aria-expanded": panel === "mask", onClick: () => toggle("mask") }, t(panel === "mask" ? "maskClose" : "maskTitle"))), panel === "mask" && /* @__PURE__ */ React.createElement(MaskPanel, { t, hasInput: maskInput, close: () => open("") }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { active: panel === "example", "aria-expanded": panel === "example", onClick: () => toggle("example") }, t("tryDocs")), ["new", "batch", "diff", "transfer"].map((k) => /* @__PURE__ */ React.createElement(Button, { key: k, active: k === panel, onClick: () => toggle(k) }, t(k))), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
           modify({ ...draft, rules: {} });
           open("diff");
-        } }, t(local ? "resetLocal" : "reset"))), panel === "example" && /* @__PURE__ */ React.createElement(Example, { t, close: () => open("") }), panel === "new" && /* @__PURE__ */ React.createElement("form", { className: "pg-box pg-line", onSubmit: add }, /* @__PURE__ */ React.createElement("input", { name: "title", "aria-label": t("name"), placeholder: t("name"), maxLength: 48, required: true }), /* @__PURE__ */ React.createElement("select", { name: "kind", "aria-label": t("kind") }, ["document", "folder", "table"].map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, t(k)))), /* @__PURE__ */ React.createElement("input", { name: "path", "aria-label": t("path"), placeholder: t("path"), maxLength: 180 }), /* @__PURE__ */ React.createElement("button", { className: "pg-btn", type: "submit" }, t("new")), /* @__PURE__ */ React.createElement("small", null, t("localOnly"))), panel === "batch" && /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box" }, t("selected"), " ", selected.length, /* @__PURE__ */ React.createElement(Pick, { t, label: t("action"), options: actions, value: action, set: (v) => {
+        } }, t(local2 ? "resetLocal" : "reset"))), panel === "example" && /* @__PURE__ */ React.createElement(Example, { t, close: () => open("") }), panel === "new" && /* @__PURE__ */ React.createElement("form", { className: "pg-box pg-line", onSubmit: add }, /* @__PURE__ */ React.createElement("input", { name: "title", "aria-label": t("name"), placeholder: t("name"), maxLength: 48, required: true }), /* @__PURE__ */ React.createElement("select", { name: "kind", "aria-label": t("kind") }, ["document", "folder", "table"].map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, t(k)))), /* @__PURE__ */ React.createElement("input", { name: "path", "aria-label": t("path"), placeholder: t("path"), maxLength: 180 }), /* @__PURE__ */ React.createElement("button", { className: "pg-btn", type: "submit" }, t("new")), /* @__PURE__ */ React.createElement("small", null, t("localOnly"))), panel === "batch" && /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-box" }, t("selected"), " ", selected.length, /* @__PURE__ */ React.createElement(Pick, { t, label: t("action"), options: actions, value: action, set: (v) => {
           choose(v);
           pick("");
-        } }), /* @__PURE__ */ React.createElement(Pick, { t, label: t("batch"), empty: t("chooseBatch"), options: [local ? "inherit" : "unset", ...choices], value, set: pick }), /* @__PURE__ */ React.createElement(Button, { disabled: !selected.length || !value, onClick: () => {
+        } }), /* @__PURE__ */ React.createElement(Pick, { t, label: t("batch"), empty: t("chooseBatch"), options: [local2 ? "inherit" : "unset", ...choices], value, set: pick }), /* @__PURE__ */ React.createElement(Button, { disabled: !selected.length || !value, onClick: () => {
           const setting = choices.includes(value) ? value : void 0;
           if (action === "send" && setting && items.some((x) => selected.includes(x.id) && (noSendDemo(x.id) || effective(x).hard && setting !== "deny"))) return notify("invalid");
           modify(selected.reduce((d, k) => change(d, k, action, setting), draft));
-          check2([]);
+          check3([]);
           pick("");
           open("diff");
         } }, t("apply"))), panel === "diff" && /* @__PURE__ */ React.createElement("section", { className: "pg-box", tabIndex: -1, ref: diff, "aria-label": t("diff") }, /* @__PURE__ */ React.createElement("strong", null, t("confirmation")), /* @__PURE__ */ React.createElement("pre", null, changes.join("\n") || t("none")), impact?.failed && /* @__PURE__ */ React.createElement("p", { role: "alert" }, t("error")), impact?.rows && /* @__PURE__ */ React.createElement("p", null, t("workspaceCheck"), " · ", impact.rows.length), riskCount > 0 && /* @__PURE__ */ React.createElement("div", { className: "pg-review" }, /* @__PURE__ */ React.createElement("strong", null, t("riskHeading"), " · ", riskCount), " ", /* @__PURE__ */ React.createElement("small", null, t("riskBefore")), direct.length > 0 && /* @__PURE__ */ React.createElement("pre", { tabIndex: 0 }, direct.join("\n")), indirect.length > 0 && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("strong", null, t("workspaceImpact")), /* @__PURE__ */ React.createElement("pre", { tabIndex: 0 }, indirect.join("\n"))), !conflict && !impact?.failed && /* @__PURE__ */ React.createElement(
           Review,
           {
             key: revision,
-            ...{ t, session, renderFactorySlot, local },
-            subject: local ? t("local") + " · " + (workspaceTitle(space) || space.workspaceId) : t("global"),
+            ...{ t, session, renderFactorySlot, local: local2 },
+            subject: local2 ? t("local") + " · " + (workspaceTitle(space) || space.workspaceId) : t("global"),
             allow: commit,
             reject: () => {
               open("");
               notify("riskDenied");
             }
           }
-        )), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, !riskCount && /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict || impact?.failed, active: dirty, onClick: commit }, t("saveReview")), /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload")))), panel === "transfer" && /* @__PURE__ */ React.createElement("div", { className: "pg-box" }, /* @__PURE__ */ React.createElement("strong", null, t("importTarget"), " · ", local ? t("local") + " · " + (workspaceTitle(space) || space.workspaceId) : t("global")), /* @__PURE__ */ React.createElement("p", null, t("transferHelp")), /* @__PURE__ */ React.createElement("textarea", { rows: 5, value: text, "aria-label": t("copy"), placeholder: t("copy"), maxLength: 65536, onChange: (e) => edit(e.target.value) }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+        )), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, !riskCount && /* @__PURE__ */ React.createElement(Button, { disabled: !dirty || conflict || impact?.failed, active: dirty, onClick: commit }, t("saveReview")), /* @__PURE__ */ React.createElement(Button, { onClick: () => reset() }, t("reload")))), panel === "transfer" && /* @__PURE__ */ React.createElement("div", { className: "pg-box" }, /* @__PURE__ */ React.createElement("strong", null, t("importTarget"), " · ", local2 ? t("local") + " · " + (workspaceTitle(space) || space.workspaceId) : t("global")), /* @__PURE__ */ React.createElement("p", null, t("transferHelp")), /* @__PURE__ */ React.createElement("textarea", { rows: 5, value: text, "aria-label": t("copy"), placeholder: t("copy"), maxLength: 65536, onChange: (e) => edit(e.target.value) }), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { onClick: () => {
           const output = template(draft);
           if (!text || text === output || window.confirm(t("replaceTemplate"))) edit(output);
         } }, t("export")), /* @__PURE__ */ React.createElement(Button, { onClick: () => {
@@ -1647,32 +1926,33 @@
           }
         } }, t("import")))), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement("input", { value: search, "aria-label": t("search"), placeholder: t("search"), onChange: (e) => {
           find(e.target.value);
-          check2([]);
+          check3([]);
         } }), /* @__PURE__ */ React.createElement(Pick, { t, label: t("all"), value: category, set: (v) => {
           filter(v);
-          check2([]);
+          check3([]);
         }, options: ["all", "file", "sys", "device", "app", "net", "out", "custom"] }), /* @__PURE__ */ React.createElement(Pick, { t, label: t("source"), value: source, set: (v) => {
           scope(v);
-          check2([]);
-        }, options: ["check", "defaults", "global", ...local ? ["local"] : []] }), (category !== "all" || source !== "check" || search) && /* @__PURE__ */ React.createElement(Button, { onClick: clearFilters }, t("clearFilters")), /* @__PURE__ */ React.createElement("small", null, rows.length, " / ", items.length, " · ", t("off"))), source !== "check" && /* @__PURE__ */ React.createElement("small", null, t("filterHint")), /* @__PURE__ */ React.createElement("div", { className: "pg-layout" }, /* @__PURE__ */ React.createElement("div", { className: "pg-scroll" }, /* @__PURE__ */ React.createElement("table", null, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", null, t("resource")), ["view", ...actions, "source"].map((k) => /* @__PURE__ */ React.createElement("th", { key: k }, t(k))))), /* @__PURE__ */ React.createElement("tbody", null, rows.map((x) => {
+          check3([]);
+        }, options: ["check", "defaults", "global", ...local2 ? ["local"] : []] }), (category !== "all" || source !== "check" || search) && /* @__PURE__ */ React.createElement(Button, { onClick: clearFilters }, t("clearFilters")), /* @__PURE__ */ React.createElement("small", null, rows.length, " / ", items.length)), source !== "check" && /* @__PURE__ */ React.createElement("small", null, t("filterHint")), /* @__PURE__ */ React.createElement("div", { className: "pg-layout" }, /* @__PURE__ */ React.createElement("div", { className: "pg-scroll", role: "region", "aria-label": t("resource"), tabIndex: 0 }, /* @__PURE__ */ React.createElement("table", null, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", null, t("resource")), ["view", ...actions, "source"].map((k) => /* @__PURE__ */ React.createElement("th", { key: k }, t(k))))), /* @__PURE__ */ React.createElement("tbody", null, rows.map((x) => {
           const r = effective(x);
-          return /* @__PURE__ */ React.createElement("tr", { key: x.id, "data-selected": x.id === item.id, onClick: () => select(x.id) }, /* @__PURE__ */ React.createElement("td", null, /* @__PURE__ */ React.createElement("label", { onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("input", { "aria-label": nameOf(x, t), type: "checkbox", checked: selected.includes(x.id), onChange: (e) => check2(e.target.checked ? [...selected, x.id] : selected.filter((k) => k !== x.id)) })), /* @__PURE__ */ React.createElement("button", { type: "button", className: "pg-btn pg-name" }, nameOf(x, t))), ["view", ...actions].map((k) => /* @__PURE__ */ React.createElement("td", { key: k, "data-state": r[k] ?? "unset" }, format(r[k], t))), /* @__PURE__ */ React.createElement("td", null, t(from(x))));
+          return /* @__PURE__ */ React.createElement("tr", { key: x.id, "data-selected": x.id === item.id, onClick: () => select(x.id) }, /* @__PURE__ */ React.createElement("td", null, /* @__PURE__ */ React.createElement("label", { onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("input", { "aria-label": nameOf(x, t), type: "checkbox", checked: selected.includes(x.id), onChange: (e) => check3(e.target.checked ? [...selected, x.id] : selected.filter((k) => k !== x.id)) })), /* @__PURE__ */ React.createElement("button", { type: "button", className: "pg-btn pg-name" }, nameOf(x, t))), ["view", ...actions].map((k) => /* @__PURE__ */ React.createElement("td", { key: k, "data-state": r[k] ?? "unset" }, format(r[k], t))), /* @__PURE__ */ React.createElement("td", null, t(from(x))));
         }))), !rows.length && /* @__PURE__ */ React.createElement("p", null, t("empty"))), current && /* @__PURE__ */ React.createElement(
           Editor,
           {
-            ...{ t, item, rule, result, mock, local },
+            ...{ t, item, rule, result, mock, local: local2 },
+            clockData: mocks.clock,
             parent: resolve(item, parent),
             restore: () => restore(false),
             remove: draft.custom.some((c) => c.id === item.id) ? () => restore(true) : null,
             setMock: (v) => store({ ...mocks, [item.id]: v }),
             patch: (k, v) => modify(change(draft, item.id, k, v)),
-            test: space && (local || item.category !== "custom" || saved.draft.custom.some((x) => x.id === item.id)) ? () => {
+            test: space && (local2 || item.category !== "custom" || saved.draft.custom.some((x) => x.id === item.id)) ? () => {
               if (dirty) return notify("unsavedGrant");
               select(item.id);
               reset("grants");
             } : null
           }
-        ))));
+        )))));
       }
       function apply(ctx) {
         ctx.effect(() => ctx.locale.register(id, strings));
@@ -1680,21 +1960,33 @@
         const watchSession = (fn) => sessions.subscribe(fn);
         const watchSpaces = (fn) => spaces.subscribe(fn);
         const hasReview = registerReview(ctx.slots, reviewSlot, ScopedReview);
-        function Settings({ t, onClose, renderFactorySlot }) {
+        function workForm() {
+          try {
+            const form = ctx.get?.("configForms")?.get(id);
+            return typeof form?.subscribe === "function" && typeof form.getSnapshot === "function" ? form : null;
+          } catch {
+            return null;
+          }
+        }
+        function Settings({ t, onClose, renderFactorySlot, modal = false }) {
           const editors = useRef(/* @__PURE__ */ new Map()).current;
           const list = useSyncExternalStore(watchSession, () => sessions.getSnapshot());
           const groups = useSyncExternalStore(watchSpaces, () => spaces.getSnapshot());
           const { session, space } = sessionScope(list, groups);
           const scopeKey = JSON.stringify([session, space?.workspaceId]);
-          return /* @__PURE__ */ React.createElement("div", { className: "pg-root" }, /* @__PURE__ */ React.createElement("style", null, style_default), /* @__PURE__ */ React.createElement(
+          const form = React.useMemo(() => modal ? null : workForm(), [modal]);
+          const navigation = modal && ctx.get?.("pluginNavigation");
+          const openSettings = typeof navigation?.openBundle === "function" ? () => navigation.openBundle(id) : null;
+          const center = /* @__PURE__ */ React.createElement(
             Center,
             {
               key: scopeKey,
-              ...{ t, space, onClose, session, scopeKey, editors },
+              ...{ t, space, onClose, modal, openSettings, session, scopeKey, editors },
               renderFactorySlot: hasReview ? renderFactorySlot : void 0,
               spaces: Array.isArray(groups?.items) ? groups.items : []
             }
-          ));
+          );
+          return /* @__PURE__ */ React.createElement("div", { className: "pg-root" }, /* @__PURE__ */ React.createElement("style", null, style_default), !modal && (form ? /* @__PURE__ */ React.createElement(WorkPanel, { t, form, space }) : /* @__PURE__ */ React.createElement("p", null, t("workMissing"))), modal ? center : /* @__PURE__ */ React.createElement("details", { className: "pg-lab" }, /* @__PURE__ */ React.createElement("summary", null, t("lab")), center));
         }
         function Launcher({ t, renderFactorySlot }) {
           const dialog = useRef(null);
@@ -1728,7 +2020,7 @@
                 }
               }
             },
-            opened && /* @__PURE__ */ React.createElement(Settings, { t, renderFactorySlot, onClose: () => dialog.current.close() })
+            opened && /* @__PURE__ */ React.createElement(Settings, { modal: true, t, renderFactorySlot, onClose: () => dialog.current.close() })
           ));
         }
         registerEntries(ctx.slots, id, Settings, Launcher);

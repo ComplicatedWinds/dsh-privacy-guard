@@ -278,7 +278,7 @@ test('packaged entry points and metadata agree', async () => {
   const read = filename => readFile(new URL('../'+filename,import.meta.url),'utf8')
   const pkg = JSON.parse(await read('package.json'))
   const host = await import('../index.js')
-  assert.equal(pkg.version,'0.0.7')
+  assert.equal(pkg.version,'0.0.8')
   assert.equal(pkg.author,'bihongcue876')
   assert.equal(host.name,pkg.name)
   assert.equal(typeof host.apply,'function')

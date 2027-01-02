@@ -1,7 +1,7 @@
 {
   "name": "dsh-privacy-guard",
-  "version": "0.0.7",
-  "description": "Simulate file access and data sharing rules for each workspace in DeepSeek Harness.",
+  "version": "0.0.8",
+  "description": "Set workspace and global Agent parameters, simulate a clock, block named tools and preview privacy policies.",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",
@@ -49,7 +49,7 @@
   },
   "scripts": {
     "build": "esbuild src/client.jsx --bundle --target=es2022 --charset=utf8 --outfile=client.js",
-    "test": "node --disallow-code-generation-from-strings --import ./tests/compat.test.js tests/policy.test.js",
+    "test": "node --disallow-code-generation-from-strings --import ./tests/compat.test.js --import ./tests/agent.test.js tests/policy.test.js",
     "prepack": "npm run build && npm test"
   },
   "devDependencies": {
