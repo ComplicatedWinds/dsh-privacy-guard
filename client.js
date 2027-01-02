@@ -1,4 +1,7 @@
 (() => {
+  // src/identity.js
+  var coveredTools = ["bash", "read", "run_code", "ops_bash", "ops_inspect_local_file", "ops_read_files", "ops_glob", "ops_grep"];
+
   // src/input.js
   function decimal(text) {
     const [coefficient, exponent = "0"] = text.toLowerCase().split("e");
@@ -257,6 +260,7 @@
   }
 
   // src/agent.js
+  var identityKeys = ["computer", "user", "home"];
   var staticKeys = builtins.filter((x) => x.category !== "file" && x.category !== "out" && !noSendDemo(x.id) && !["clock", "timezone"].includes(x.id)).map((x) => x.id);
   var emptyProfile = (scope) => ({ scope, blocked: [], values: {}, clock: null });
   function check2(ok) {
@@ -300,12 +304,18 @@
     check2(Array.isArray(rows) && rows.length <= 128);
     const seen = /* @__PURE__ */ new Set();
     for (const row of rows) {
-      check2(shape(row, ["scope", "values", "clock", "blocked"]));
+      const fields2 = ["scope", "values", "clock", "blocked"];
+      check2(shape(row, fields2) || shape(row, [...fields2, "mask"]));
       const { scope, blocked, values, clock } = row;
       check2(typeof scope === "string" && scope.length <= 256 && !/[\x00-\x1f]/.test(scope) && !seen.has(scope));
       seen.add(scope);
       check2(Array.isArray(blocked) && blocked.length <= 128 && blocked.every((k) => typeof k === "string" && /^[a-zA-Z0-9_.:-]{1,128}$/.test(k)));
       check2(object(values));
+      if (Object.hasOwn(row, "mask")) {
+        check2(Array.isArray(row.mask) && row.mask.length <= identityKeys.length);
+        check2(new Set(row.mask).size === row.mask.length);
+        check2(row.mask.every((k) => identityKeys.includes(k) && Object.hasOwn(values, k)));
+      }
       for (const [k, v] of Object.entries(values)) {
         check2(staticKeys.includes(k) && typeof v === "string" && v.length <= 512 && /[^\s\p{C}\p{M}\u2800]/u.test(v) && !/[\p{Cc}\p{Cf}]/u.test(v));
       }
@@ -331,6 +341,9 @@
     const ok = await form.mutate([{ op: "set", path: ["profiles"], value: raw }], revision);
     const accepted = form.getSnapshot();
     return ok && accepted.status === "ready" && accepted.value?.profiles === raw;
+  }
+  function sameProfile(before, current) {
+    return before.scope === current.scope && JSON.stringify(before) === JSON.stringify(current);
   }
 
   // src/work.jsx
@@ -367,6 +380,9 @@
         }
       )), current ? /* @__PURE__ */ React.createElement("span", { className: "pg-time" }, current) : data?.input && /* @__PURE__ */ React.createElement("span", { role: "alert" }, t("invalidClock")));
     }
+    function Instructions({ t }) {
+      return /* @__PURE__ */ React.createElement("details", { className: "pg-instructions" }, /* @__PURE__ */ React.createElement("summary", null, t("guideTitle")), /* @__PURE__ */ React.createElement("ol", null, ["guideScope", "guideValues", "guideTest", "guideClock", "guideDisable"].map((key) => /* @__PURE__ */ React.createElement("li", { key }, t(key)))), /* @__PURE__ */ React.createElement("div", null, t("guideLimits")), /* @__PURE__ */ React.createElement("div", null, t("maskTools"), " · ", /* @__PURE__ */ React.createElement("code", null, coveredTools.join(", "))));
+    }
     function Inherited({ t, common, row }) {
       const clock = useClock(!row.time && common.clock);
       const values = Object.entries(common.values).filter(([key]) => !Object.hasOwn(row.values, key));
@@ -396,18 +412,20 @@
           return null;
         }
       }, [state.value]);
-      if (state.status !== "ready" || !rows || !Number.isSafeInteger(state.revision) || typeof form.mutate !== "function") {
+      if (state.status === "ready" && !rows) return /* @__PURE__ */ React.createElement("p", { role: "alert" }, t("workInvalid"));
+      if (state.status !== "ready" || !Number.isSafeInteger(state.revision) || typeof form.mutate !== "function") {
         return /* @__PURE__ */ React.createElement("p", { role: "status" }, t(state.status === "loading" ? "workLoading" : "workMissing"));
       }
       const base = rows.find((x) => x.scope === scope) ?? emptyProfile(scope);
       const row = draft ?? {
         scope,
-        revision: state.revision,
+        base,
         values: base.values,
+        mask: base.mask ?? [],
         names: base.blocked.join(", "),
         time: base.clock && { zone: base.clock.zone, input: wallTime(base.clock.start, base.clock.zone), clock: base.clock }
       };
-      const stale = row.revision !== state.revision || row.scope !== scope;
+      const stale = row.scope !== scope || !sameProfile(row.base, base);
       const patch = (fields2) => record2({ ...row, ...fields2 });
       const common = rows.find((x) => x.scope === "");
       async function apply() {
@@ -415,15 +433,17 @@
         let raw;
         try {
           const blocked = [...new Set(row.names.split(/[,，\s]+/u).filter(Boolean))];
-          raw = saveProfile(rows, { scope, blocked, values: row.values, clock: row.time?.clock ?? null });
+          raw = saveProfile(rows, { scope, blocked, values: row.values, ...row.mask.length ? { mask: row.mask } : {}, clock: row.time?.clock ?? null });
         } catch {
           record2(row, "invalidProfile");
           return;
         }
-        if (!window.confirm(t("workConfirm"))) return;
+        const warning = row.mask.length || local2 && common?.mask?.length ? "\n" + t("maskConfirm") : "";
+        const label = local2 ? `${t("local")} · ${workspaceTitle(space) || scope}` : t("agentGlobal");
+        if (!window.confirm(label + "\n" + t("workConfirm") + warning)) return;
         wait(true);
         try {
-          const ok = await applyProfiles(form, raw, row.revision);
+          const ok = await applyProfiles(form, raw, state.revision);
           record2(ok ? null : row, ok ? "workSaved" : "workFailed");
         } catch {
           record2(row, "workFailed");
@@ -444,10 +464,22 @@
       )), /* @__PURE__ */ React.createElement(Button, { "aria-label": t("remove") + " " + t(key), onClick: () => {
         const values = { ...row.values };
         delete values[key];
-        patch({ values });
-      } }, t("remove")))), !!available.length && /* @__PURE__ */ React.createElement("select", { "aria-label": t("addParam"), value: "", onChange: (e) => patch({ values: { ...row.values, [e.target.value]: "" } }) }, /* @__PURE__ */ React.createElement("option", { disabled: true, value: "" }, t("addParam")), available.map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, t(k)))), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: !!row.time, onChange: (e) => patch({ time: e.target.checked ? { zone: "UTC", input: "", clock: null } : null }) }), t("autoClock")), row.time && /* @__PURE__ */ React.createElement(ClockFields, { t, data: row.time, change: (time) => patch({ time }) }), /* @__PURE__ */ React.createElement("label", null, t("blockedTools"), /* @__PURE__ */ React.createElement("input", { value: row.names, autoComplete: "off", placeholder: t("blockedHint"), onChange: (e) => patch({ names: e.target.value }) }))), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { active: true, disabled: scope === void 0 || busy || !draft || stale || !state.writable || !!(row.time && !row.time.clock), onClick: apply }, t("workApply")), draft && /* @__PURE__ */ React.createElement(Button, { disabled: busy, onClick: () => record2(null) }, t("cancel")), /* @__PURE__ */ React.createElement("span", { role: "status" }, t(scope === void 0 ? "noWorkspace" : stale ? "workConflict" : !state.writable ? "readOnly" : notice || (draft ? "dirty" : "workReady")))));
+        patch({ values, mask: row.mask.filter((k) => k !== key) });
+      } }, t("remove")))), !!available.length && /* @__PURE__ */ React.createElement("select", { "aria-label": t("addParam"), value: "", onChange: (e) => patch({ values: { ...row.values, [e.target.value]: "" } }) }, /* @__PURE__ */ React.createElement("option", { disabled: true, value: "" }, t("addParam")), available.map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, t(k)))), /* @__PURE__ */ React.createElement("div", { className: "pg-masking", role: "group", "aria-label": t("maskHeading") }, /* @__PURE__ */ React.createElement("strong", null, t("maskHeading")), /* @__PURE__ */ React.createElement("div", null, t("maskHint")), identityKeys.map((key) => {
+        const inherited = local2 && common?.mask?.includes(key);
+        const enabled = row.mask.includes(key);
+        if (!inherited && !Object.hasOwn(row.values, key)) return null;
+        return /* @__PURE__ */ React.createElement("div", { key, className: "pg-line" }, inherited && /* @__PURE__ */ React.createElement("span", null, t(key), " · ", t("maskGlobal")), Object.hasOwn(row.values, key) && /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement(
+          "input",
+          {
+            type: "checkbox",
+            checked: enabled,
+            onChange: (e) => patch({ mask: e.target.checked ? [...row.mask, key] : row.mask.filter((k) => k !== key) })
+          }
+        ), t(inherited ? "maskKeepLocal" : "maskOpt"), " · ", t(key)));
+      }), !!(row.mask.length || local2 && common?.mask?.length) && /* @__PURE__ */ React.createElement("div", null, t("maskConflictHelp"))), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: !!row.time, onChange: (e) => patch({ time: e.target.checked ? { zone: "UTC", input: "", clock: null } : null }) }), t("autoClock")), row.time && /* @__PURE__ */ React.createElement(ClockFields, { t, data: row.time, change: (time) => patch({ time }) }), /* @__PURE__ */ React.createElement("label", null, t("blockedTools"), /* @__PURE__ */ React.createElement("input", { value: row.names, autoComplete: "off", placeholder: t("blockedHint"), onChange: (e) => patch({ names: e.target.value }) }))), /* @__PURE__ */ React.createElement("div", { className: "pg-line" }, /* @__PURE__ */ React.createElement(Button, { active: true, disabled: scope === void 0 || busy || !draft || stale || !state.writable || !!(row.time && !row.time.clock), onClick: apply }, t("workApply")), draft && /* @__PURE__ */ React.createElement(Button, { disabled: busy, onClick: () => record2(null) }, t("cancel")), /* @__PURE__ */ React.createElement("span", { role: "status" }, t(scope === void 0 ? "noWorkspace" : stale ? "workConflict" : !state.writable ? "readOnly" : notice || (draft ? "dirty" : "workReady")))));
     }
-    return { WorkPanel, ClockFields, useClock };
+    return { Instructions, WorkPanel, ClockFields, useClock };
   }
 
   // src/simulate.js
@@ -1075,7 +1107,23 @@
       "workReady": "已载入",
       "lab": "权限演练与本地脱敏",
       "inherited": "继承全局",
-      "clockSnapshot": "将使用批准时的时间。"
+      "clockSnapshot": "将使用批准时的时间。",
+      "guideTitle": "使用说明",
+      "guideScope": "选择「Agent 全局」或「当前工作区设置」。修改后点「应用配置」并确认。工作区可以覆盖同名参数，不能取消全局掩盖和禁用名单。",
+      "guideValues": "添加静态参数并填入虚构值，请勿填写密钥。privacy_guard_read 可以核对 computer、user 或 home 的配置值，不能证明其他工具已掩盖。",
+      "guideTest": "仅在允许显示原值的测试环境验证。在工作区添加「计算机名」，填入 DEMO-PC，勾选掩盖并应用。让 Agent 用本地 bash 执行 hostname，检查新结果是否为 DEMO-PC。",
+      "guideClock": "勾选模拟时间，选择时区和起始时间。通过 privacy_guard_read 读取 clock 可看到时间递增。停用时取消勾选并重新应用。",
+      "guideDisable": "禁用工具时填写完整注册名，用逗号分隔。撤销掩盖或禁用时，回到开启它的范围，取消勾选或移除名称，再应用。已产生的记录不会被改写。",
+      "guideLimits": "只处理下列本地 Agent 工具的文本结果。命令输入、图片、远程执行、文件原文和网络请求不在范围内。替换后的路径可能无法直接打开。盾牌中的权限表和授权仅供演练。",
+      "maskHeading": "工具结果掩盖",
+      "maskOpt": "掩盖",
+      "maskGlobal": "全局已开启",
+      "maskHint": "先添加计算机名、用户名或用户目录。勾选后，插件在本机比对对应真实值，将结果中的匹配内容替换为填写的值。",
+      "maskConflictHelp": "替代值请避开原值。无法安全替换时会拒绝调用或隐藏结果，已执行的操作无法撤销。",
+      "maskConfirm": "已勾选掩盖项。插件会按需读取所选本机身份用于匹配，不把原值写入配置。",
+      "maskTools": "覆盖的本地工具",
+      "workInvalid": "已保存的工作配置无效。为避免覆盖，已停止编辑。请检查宿主中的插件配置。",
+      "maskKeepLocal": "全局关闭后仍在本区掩盖"
     },
     "en": {
       "all": "All categories",
@@ -1415,12 +1463,28 @@
       "workReady": "Loaded",
       "lab": "Policy simulation and local masking",
       "inherited": "Inherited from global settings",
-      "clockSnapshot": "Uses the time captured at approval."
+      "clockSnapshot": "Uses the time captured at approval.",
+      "guideTitle": "How to use this plugin",
+      "guideScope": "Choose General or Workspace, then apply and confirm. A workspace can override values but cannot turn off global masking or unblock global tools.",
+      "guideValues": "Add fictional values only. Never enter secrets. Read computer, user or home with privacy_guard_read to check the configuration. This does not test masking in other tools.",
+      "guideTest": "Test only where revealing the original name is safe. Set computer to DEMO-PC in a workspace, check masking and apply. Ask the Agent to run hostname via local bash and check the new result for DEMO-PC.",
+      "guideClock": "Enable the simulated clock and select a time zone and start time. Read clock via privacy_guard_read to check that it advances. Uncheck and apply to disable.",
+      "guideDisable": "Block tools by exact registered names separated by commas. To undo masking or a block, clear the checkbox or remove the name in its original scope and apply again. Existing records do not change.",
+      "guideLimits": "Only text results of the following local Agent tools are covered. Inputs, images, remote calls, source files and network traffic are outside scope. Replaced paths may no longer open. Shield rules and grants are simulations.",
+      "maskHeading": "Mask tool results",
+      "maskOpt": "Mask",
+      "maskGlobal": "Enabled globally",
+      "maskHint": "Add a computer name, username or home directory. For checked fields the plugin matches local identities and substitutes your values in results.",
+      "maskConflictHelp": "Avoid including real names in aliases. Unsafe replacements stop the call or withhold the result. Completed actions cannot be undone.",
+      "maskConfirm": "For enabled masks the plugin will read local identities as needed for matching. Originals are not copied into settings.",
+      "maskTools": "Covered local tools",
+      "workInvalid": "Saved settings are invalid. Editing is paused to prevent data loss. Check this plugin’s host settings.",
+      "maskKeepLocal": "Keep masking here if global masking is turned off"
     }
   };
 
   // src/style.css
-  var style_default = ".pg-dialog,.pg-root {color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-module-platform,Canvas);text-align:start;font:normal 13px/1.55 system-ui,sans-serif;white-space:normal}\n.pg-dialog{width:min(1160px,95vw);max-height:90dvh;margin:auto;padding:0;border:1px solid var(--dsw-alias-border-l3,GrayText);border-radius:18px;overflow:auto}\n.pg-dialog::backdrop{background:color-mix(in srgb,CanvasText 24%,transparent)}\n.pg-root{--edge:var(--dsw-alias-border-l3,GrayText);--brand:var(--dsw-alias-brand-primary,Highlight);--soft:var(--dsw-alias-interactive-bg-hover,ButtonFace);container-type:inline-size;min-width:0;padding:16px;border-radius:14px}\n.pg-root *{box-sizing:border-box}.pg-root strong{font-weight:650}.pg-root p,.pg-root small,.pg-root th{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}.pg-root p{margin:6px 0 12px}\n.pg-root .pg-line,.pg-root label{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.pg-root .pg-line{margin:9px 0}.pg-root .pg-head{margin-top:0;gap:12px}.pg-head strong{font-size:18px}.pg-head b,.pg-root td[data-state=allow]{color:var(--brand)}.pg-root .pg-head .pg-btn{display:inline-flex;align-items:center;gap:9px;margin-inline-start:auto;white-space:nowrap}\n.pg-head .pg-btn span{font-size:19px;line-height:1}\n.pg-root .pg-body{min-width:0}\n@media (min-height:420px){\n  .pg-dialog .pg-root{display:flex;flex-direction:column;box-sizing:border-box;max-height:inherit;padding:0}\n  .pg-dialog .pg-head{flex:none;margin:0;padding:12px 16px;border-bottom:1px solid var(--edge)}\n  .pg-dialog .pg-body{min-height:0;overflow:auto;padding:12px 16px 16px}\n}\n.pg-grow{flex:1}\n.pg-root input:not([type=checkbox]),.pg-root select,.pg-root textarea,.pg-root .pg-btn{font:inherit;color:inherit;min-height:32px;background:transparent;border:1px solid var(--edge);border-radius:8px;padding:4px 9px;max-width:100%}\n.pg-root input[type=checkbox]{accent-color:var(--brand);width:15px;height:15px;margin:0}.pg-root select option{background:var(--dsw-alias-bg-module-platform,Canvas)}.pg-root .pg-btn,.pg-root select,.pg-root tr{cursor:pointer}.pg-root :disabled{opacity:.52;cursor:default}\n.pg-root .pg-btn:hover:not(:disabled),.pg-root tbody tr:hover,.pg-root tr[data-selected=true]{background:var(--soft)}.pg-root button.pg-active:not(:disabled){background:var(--brand);border-color:var(--brand);color:var(--dsw-alias-label-primary-foreground,HighlightText)}.pg-root :focus-visible{outline:2px solid var(--brand);outline-offset:1px}\n.pg-root .pg-review{border-inline-start:3px solid var(--brand);padding-inline-start:12px;margin-block:12px;min-width:0}\n.pg-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(335px,34%);gap:14px}.pg-scroll,.pg-root aside,.pg-root .pg-box{border:1px solid var(--edge);border-radius:12px;min-width:0}.pg-root aside,.pg-root .pg-box{padding:12px;overflow-wrap:anywhere}.pg-scroll{overflow:auto;scroll-padding-block-start:42px}\n.pg-root .pg-resource-title{margin-block:0 8px;min-height:20px}\n/* The editor sets the grid row height. The resource table scrolls inside it. */\n@container (width > 890px){\n  .pg-layout>.pg-scroll{contain:size;align-self:stretch;min-height:0}\n  .pg-layout>.pg-scroll:only-child{grid-column:1/-1;contain:none}\n}\n.pg-root table{border-collapse:separate;border-spacing:0;width:100%;font:inherit}.pg-root td,.pg-root th{border-bottom:1px solid var(--edge);text-align:start;padding:8px 7px;white-space:nowrap}.pg-root th{position:sticky;top:0;background:var(--dsw-alias-bg-module-platform,Canvas);z-index:1}.pg-root td label{display:inline-flex;vertical-align:middle}.pg-root button.pg-name{border:0;min-height:26px;text-align:start;max-width:200px;white-space:normal;overflow-wrap:anywhere}.pg-root tr[data-selected=true] .pg-name{font-weight:650;color:var(--brand)}\n.pg-root .pg-guide{padding:0 12px}.pg-guide summary{font-weight:600;color:var(--brand)}.pg-guide dl{margin:6px 0 12px}.pg-guide dl>div{display:grid;grid-template-columns:minmax(78px,22%) 1fr;gap:8px;padding:4px 0}.pg-guide dd{margin:0;color:var(--dsw-alias-label-secondary,CanvasText)}\n.pg-root td[data-state=unset],.pg-root .pg-columns{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}.pg-root .pg-columns span:last-child{text-align:end}\n.pg-root .pg-setting{border-top:1px solid var(--edge);padding:7px 0}.pg-setting small{display:block;margin-top:3px}.pg-root .pg-rule{display:grid;align-items:center;grid-template-columns:1fr minmax(105px,2.3fr) 1fr;gap:5px}.pg-root .pg-rule select{min-width:0;width:100%}.pg-rule b{text-align:end;font-size:12px}.pg-root fieldset{margin:10px 0;border:1px solid var(--edge);border-radius:9px;display:flex;flex-wrap:wrap;gap:9px;min-width:0}.pg-root legend{padding:0 4px}.pg-root textarea{display:block;width:100%;resize:vertical}.pg-root pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:var(--soft);border-radius:8px;padding:9px;margin:7px 0}\n@container (max-width:890px){.pg-layout{grid-template-columns:minmax(0,1fr)}.pg-scroll{max-height:29vh}.pg-root .pg-head strong{font-size:16px}}\n.pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}\n.pg-root .pg-example{margin-block:10px;border-inline-start:3px solid var(--brand)}\n.pg-root .pg-excerpts>div{flex:1 0 100%;min-width:0;max-height:22vh;overflow:auto}\n.pg-root .pg-excerpts .pg-range{flex:1 1 100%;min-width:0;flex-wrap:wrap;cursor:text}\n.pg-root .pg-range textarea{flex:1 1 160px;min-width:0}\n.pg-root .pg-excerpts label{align-items:baseline;flex-wrap:nowrap;padding:4px;cursor:pointer}\n.pg-root .pg-excerpts label:hover{background:var(--soft)}.pg-root .pg-excerpts input{flex-shrink:0}\n.pg-root .pg-excerpts span{white-space:pre-wrap;overflow-wrap:anywhere}.pg-grants select{max-width:100%}\n.pg-root .pg-mask-fields label{flex:1 1 220px;min-width:0}\n.pg-root .pg-work{max-width:840px;margin-inline:auto;overflow-wrap:anywhere}\n.pg-work strong{font-size:16px}.pg-root .pg-work fieldset,.pg-root .pg-clock{display:grid;gap:14px;padding:14px}\n.pg-root .pg-work label:not(:has(input[type=checkbox])),.pg-root .pg-clock label{display:grid;grid-template-columns:minmax(95px,26%) minmax(0,1fr);align-items:center;min-width:0}\n.pg-work input:not([type=checkbox]),.pg-clock select,.pg-clock input{width:100%;min-width:0}\n.pg-root .pg-clock{background:var(--soft);border-radius:9px;min-width:0;gap:9px}\n.pg-root .pg-time{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}\n.pg-root .pg-value{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}\n.pg-root .pg-lab{margin-top:16px;border-top:1px solid var(--edge);padding-block-start:4px}\n.pg-root .pg-guide[open]{flex:1 1 100%}.pg-root .pg-guide summary{margin-block:5px}\n@container (max-width:550px){.pg-root .pg-work label:not(:has(input[type=checkbox])),.pg-root .pg-clock label{grid-template-columns:minmax(0,1fr)}.pg-root .pg-clock{padding:8px}}\n.pg-root .pg-head .pg-btn + .pg-btn{margin-inline-start:0}\n.pg-inherited dl>div{display:grid;grid-template-columns:minmax(90px,26%) 1fr;gap:8px;margin-block:5px}\n.pg-inherited dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}\n.pg-root .pg-work fieldset{grid-template-columns:minmax(0,1fr)}\n";
+  var style_default = ".pg-dialog,.pg-root {color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-module-platform,Canvas);text-align:start;font:normal 13px/1.55 system-ui,sans-serif;white-space:normal}\n.pg-dialog{width:min(1160px,95vw);max-height:90dvh;margin:auto;padding:0;border:1px solid var(--dsw-alias-border-l3,GrayText);border-radius:18px;overflow:auto}\n.pg-dialog::backdrop{background:color-mix(in srgb,CanvasText 24%,transparent)}\n.pg-root{--edge:var(--dsw-alias-border-l3,GrayText);--brand:var(--dsw-alias-brand-primary,Highlight);--soft:var(--dsw-alias-interactive-bg-hover,ButtonFace);container-type:inline-size;min-width:0;padding:16px;border-radius:14px}\n.pg-root *{box-sizing:border-box}.pg-root strong{font-weight:650}.pg-root p,.pg-root small,.pg-root th{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}.pg-root p{margin:6px 0 12px}\n.pg-root .pg-line,.pg-root label{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.pg-root .pg-line{margin:9px 0}.pg-root .pg-head{margin-top:0;gap:12px}.pg-head strong{font-size:18px}.pg-head b,.pg-root td[data-state=allow]{color:var(--brand)}.pg-root .pg-head .pg-btn{display:inline-flex;align-items:center;gap:9px;margin-inline-start:auto;white-space:nowrap}\n.pg-head .pg-btn span{font-size:19px;line-height:1}\n.pg-root .pg-body{min-width:0}\n@media (min-height:420px){\n  .pg-dialog .pg-root{display:flex;flex-direction:column;box-sizing:border-box;max-height:inherit;padding:0}\n  .pg-dialog .pg-head{flex:none;margin:0;padding:12px 16px;border-bottom:1px solid var(--edge)}\n  .pg-dialog .pg-body{min-height:0;overflow:auto;padding:12px 16px 16px}\n}\n.pg-grow{flex:1}\n.pg-root input:not([type=checkbox]),.pg-root select,.pg-root textarea,.pg-root .pg-btn{font:inherit;color:inherit;min-height:32px;background:transparent;border:1px solid var(--edge);border-radius:8px;padding:4px 9px;max-width:100%}\n.pg-root input[type=checkbox]{accent-color:var(--brand);width:15px;height:15px;margin:0}.pg-root select option{background:var(--dsw-alias-bg-module-platform,Canvas)}.pg-root .pg-btn,.pg-root select,.pg-root tr{cursor:pointer}.pg-root :disabled{opacity:.52;cursor:default}\n.pg-root .pg-btn:hover:not(:disabled),.pg-root tbody tr:hover,.pg-root tr[data-selected=true]{background:var(--soft)}.pg-root button.pg-active:not(:disabled){background:var(--brand);border-color:var(--brand);color:var(--dsw-alias-label-primary-foreground,HighlightText)}.pg-root :focus-visible{outline:2px solid var(--brand);outline-offset:1px}\n.pg-root .pg-review{border-inline-start:3px solid var(--brand);padding-inline-start:12px;margin-block:12px;min-width:0}\n.pg-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(335px,34%);gap:14px}.pg-scroll,.pg-root aside,.pg-root .pg-box{border:1px solid var(--edge);border-radius:12px;min-width:0}.pg-root aside,.pg-root .pg-box{padding:12px;overflow-wrap:anywhere}.pg-scroll{overflow:auto;scroll-padding-block-start:42px}\n.pg-root .pg-resource-title{margin-block:0 8px;min-height:20px}\n/* The editor sets the grid row height. The resource table scrolls inside it. */\n@container (width > 890px){\n  .pg-layout>.pg-scroll{contain:size;align-self:stretch;min-height:0}\n  .pg-layout>.pg-scroll:only-child{grid-column:1/-1;contain:none}\n}\n.pg-root table{border-collapse:separate;border-spacing:0;width:100%;font:inherit}.pg-root td,.pg-root th{border-bottom:1px solid var(--edge);text-align:start;padding:8px 7px;white-space:nowrap}.pg-root th{position:sticky;top:0;background:var(--dsw-alias-bg-module-platform,Canvas);z-index:1}.pg-root td label{display:inline-flex;vertical-align:middle}.pg-root button.pg-name{border:0;min-height:26px;text-align:start;max-width:200px;white-space:normal;overflow-wrap:anywhere}.pg-root tr[data-selected=true] .pg-name{font-weight:650;color:var(--brand)}\n.pg-root .pg-guide{padding:0 12px}.pg-guide summary{font-weight:600;color:var(--brand)}.pg-guide dl{margin:6px 0 12px}.pg-guide dl>div{display:grid;grid-template-columns:minmax(78px,22%) 1fr;gap:8px;padding:4px 0}.pg-guide dd{margin:0;color:var(--dsw-alias-label-secondary,CanvasText)}\n.pg-root td[data-state=unset],.pg-root .pg-columns{color:var(--dsw-alias-label-secondary,CanvasText);font-size:12px}.pg-root .pg-columns span:last-child{text-align:end}\n.pg-root .pg-setting{border-top:1px solid var(--edge);padding:7px 0}.pg-setting small{display:block;margin-top:3px}.pg-root .pg-rule{display:grid;align-items:center;grid-template-columns:1fr minmax(105px,2.3fr) 1fr;gap:5px}.pg-root .pg-rule select{min-width:0;width:100%}.pg-rule b{text-align:end;font-size:12px}.pg-root fieldset{margin:10px 0;border:1px solid var(--edge);border-radius:9px;display:flex;flex-wrap:wrap;gap:9px;min-width:0}.pg-root legend{padding:0 4px}.pg-root textarea{display:block;width:100%;resize:vertical}.pg-root pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto;background:var(--soft);border-radius:8px;padding:9px;margin:7px 0}\n@container (max-width:890px){.pg-layout{grid-template-columns:minmax(0,1fr)}.pg-scroll{max-height:29vh}.pg-root .pg-head strong{font-size:16px}}\n.pg-root .pg-samples{max-height:32vh;overflow:auto}.pg-root summary{cursor:pointer;margin:8px 0}.pg-root .pg-samples input:not([type=checkbox]){min-width:0;flex:1 1 110px}.pg-root .pg-samples fieldset{margin:5px 0}\n.pg-root .pg-example{margin-block:10px;border-inline-start:3px solid var(--brand)}\n.pg-root .pg-excerpts>div{flex:1 0 100%;min-width:0;max-height:22vh;overflow:auto}\n.pg-root .pg-excerpts .pg-range{flex:1 1 100%;min-width:0;flex-wrap:wrap;cursor:text}\n.pg-root .pg-range textarea{flex:1 1 160px;min-width:0}\n.pg-root .pg-excerpts label{align-items:baseline;flex-wrap:nowrap;padding:4px;cursor:pointer}\n.pg-root .pg-excerpts label:hover{background:var(--soft)}.pg-root .pg-excerpts input{flex-shrink:0}\n.pg-root .pg-excerpts span{white-space:pre-wrap;overflow-wrap:anywhere}.pg-grants select{max-width:100%}\n.pg-root .pg-mask-fields label{flex:1 1 220px;min-width:0}\n.pg-root .pg-work{max-width:840px;margin-inline:auto;overflow-wrap:anywhere}\n.pg-work strong{font-size:16px}.pg-root .pg-work fieldset,.pg-root .pg-clock{display:grid;gap:14px;padding:14px}\n.pg-root .pg-work label:not(:has(input[type=checkbox])),.pg-root .pg-clock label{display:grid;grid-template-columns:minmax(95px,26%) minmax(0,1fr);align-items:center;min-width:0}\n.pg-work input:not([type=checkbox]),.pg-clock select,.pg-clock input{width:100%;min-width:0}\n.pg-root .pg-clock{background:var(--soft);border-radius:9px;min-width:0;gap:9px}\n.pg-root .pg-time{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}\n.pg-root .pg-value{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}\n.pg-root .pg-lab{margin-top:16px;border-top:1px solid var(--edge);padding-block-start:4px}\n.pg-root .pg-guide[open]{flex:1 1 100%}.pg-root .pg-guide summary{margin-block:5px}\n@container (max-width:550px){.pg-root .pg-work label:not(:has(input[type=checkbox])),.pg-root .pg-clock label{grid-template-columns:minmax(0,1fr)}.pg-root .pg-clock{padding:8px}}\n.pg-root .pg-head .pg-btn + .pg-btn{margin-inline-start:0}\n.pg-inherited dl>div{display:grid;grid-template-columns:minmax(90px,26%) 1fr;gap:8px;margin-block:5px}\n.pg-inherited dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}\n.pg-root .pg-work fieldset{grid-template-columns:minmax(0,1fr)}\n.pg-root .pg-instructions{max-width:840px;margin:0 auto 12px;overflow-wrap:anywhere}\n.pg-root .pg-instructions summary{font-weight:650;color:var(--brand)}\n.pg-root .pg-instructions li,.pg-root .pg-instructions div{margin-block:7px}\n.pg-root .pg-masking{display:grid;gap:6px;padding:12px;background:var(--soft);border-radius:9px}\n.pg-root .pg-masking .pg-line{margin:0}\n";
 
   // src/client.jsx
   var id = "dsh-privacy-guard";
@@ -1460,7 +1524,7 @@
       function Button({ children, active, ...props }) {
         return /* @__PURE__ */ React.createElement("button", { type: "button", className: active ? "pg-btn pg-active" : "pg-btn", ...props }, children);
       }
-      const { WorkPanel, ClockFields, useClock } = workComponents(React, Button);
+      const { Instructions, WorkPanel, ClockFields, useClock } = workComponents(React, Button);
       function NumberField({ t, value, change: change2 }) {
         const [typing, setTyping] = useState(null);
         const text = typing && Object.is(typing.value, value) ? typing.text : numericText(value);
@@ -1768,7 +1832,7 @@
           onClose();
           return true;
         };
-        const header = /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.8"), /* @__PURE__ */ React.createElement("b", null, t("notice")), modal && openSettings && /* @__PURE__ */ React.createElement(Button, { onClick: () => {
+        const header = /* @__PURE__ */ React.createElement("div", { className: "pg-line pg-head" }, /* @__PURE__ */ React.createElement("strong", null, t("title")), /* @__PURE__ */ React.createElement("small", null, "0.0.9"), /* @__PURE__ */ React.createElement("b", null, t("notice")), modal && openSettings && /* @__PURE__ */ React.createElement(Button, { onClick: () => {
           if (close()) openSettings();
         } }, t("workSettings")), onClose && /* @__PURE__ */ React.createElement(
           Button,
@@ -1986,7 +2050,7 @@
               spaces: Array.isArray(groups?.items) ? groups.items : []
             }
           );
-          return /* @__PURE__ */ React.createElement("div", { className: "pg-root" }, /* @__PURE__ */ React.createElement("style", null, style_default), !modal && (form ? /* @__PURE__ */ React.createElement(WorkPanel, { t, form, space }) : /* @__PURE__ */ React.createElement("p", null, t("workMissing"))), modal ? center : /* @__PURE__ */ React.createElement("details", { className: "pg-lab" }, /* @__PURE__ */ React.createElement("summary", null, t("lab")), center));
+          return /* @__PURE__ */ React.createElement("div", { className: "pg-root" }, /* @__PURE__ */ React.createElement("style", null, style_default), !modal && /* @__PURE__ */ React.createElement(Instructions, { t }), !modal && (form ? /* @__PURE__ */ React.createElement(WorkPanel, { t, form, space }) : /* @__PURE__ */ React.createElement("p", null, t("workMissing"))), modal ? center : /* @__PURE__ */ React.createElement("details", { className: "pg-lab" }, /* @__PURE__ */ React.createElement("summary", null, t("lab")), center));
         }
         function Launcher({ t, renderFactorySlot }) {
           const dialog = useRef(null);

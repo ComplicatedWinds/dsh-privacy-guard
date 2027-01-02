@@ -337,7 +337,23 @@ export const strings = {
     "workReady": "已载入",
     "lab": "权限演练与本地脱敏",
     "inherited": "继承全局",
-    "clockSnapshot": "将使用批准时的时间。"
+    "clockSnapshot": "将使用批准时的时间。",
+    "guideTitle": "使用说明",
+    "guideScope": "选择「Agent 全局」或「当前工作区设置」。修改后点「应用配置」并确认。工作区可以覆盖同名参数，不能取消全局掩盖和禁用名单。",
+    "guideValues": "添加静态参数并填入虚构值，请勿填写密钥。privacy_guard_read 可以核对 computer、user 或 home 的配置值，不能证明其他工具已掩盖。",
+    "guideTest": "仅在允许显示原值的测试环境验证。在工作区添加「计算机名」，填入 DEMO-PC，勾选掩盖并应用。让 Agent 用本地 bash 执行 hostname，检查新结果是否为 DEMO-PC。",
+    "guideClock": "勾选模拟时间，选择时区和起始时间。通过 privacy_guard_read 读取 clock 可看到时间递增。停用时取消勾选并重新应用。",
+    "guideDisable": "禁用工具时填写完整注册名，用逗号分隔。撤销掩盖或禁用时，回到开启它的范围，取消勾选或移除名称，再应用。已产生的记录不会被改写。",
+    "guideLimits": "只处理下列本地 Agent 工具的文本结果。命令输入、图片、远程执行、文件原文和网络请求不在范围内。替换后的路径可能无法直接打开。盾牌中的权限表和授权仅供演练。",
+    "maskHeading": "工具结果掩盖",
+    "maskOpt": "掩盖",
+    "maskGlobal": "全局已开启",
+    "maskHint": "先添加计算机名、用户名或用户目录。勾选后，插件在本机比对对应真实值，将结果中的匹配内容替换为填写的值。",
+    "maskConflictHelp": "替代值请避开原值。无法安全替换时会拒绝调用或隐藏结果，已执行的操作无法撤销。",
+    "maskConfirm": "已勾选掩盖项。插件会按需读取所选本机身份用于匹配，不把原值写入配置。",
+    "maskTools": "覆盖的本地工具",
+    "workInvalid": "已保存的工作配置无效。为避免覆盖，已停止编辑。请检查宿主中的插件配置。",
+    "maskKeepLocal": "全局关闭后仍在本区掩盖"
   },
   "en": {
     "all": "All categories",
@@ -677,6 +693,22 @@ export const strings = {
     "workReady": "Loaded",
     "lab": "Policy simulation and local masking",
     "inherited": "Inherited from global settings",
-    "clockSnapshot": "Uses the time captured at approval."
+    "clockSnapshot": "Uses the time captured at approval.",
+    "guideTitle": "How to use this plugin",
+    "guideScope": "Choose General or Workspace, then apply and confirm. A workspace can override values but cannot turn off global masking or unblock global tools.",
+    "guideValues": "Add fictional values only. Never enter secrets. Read computer, user or home with privacy_guard_read to check the configuration. This does not test masking in other tools.",
+    "guideTest": "Test only where revealing the original name is safe. Set computer to DEMO-PC in a workspace, check masking and apply. Ask the Agent to run hostname via local bash and check the new result for DEMO-PC.",
+    "guideClock": "Enable the simulated clock and select a time zone and start time. Read clock via privacy_guard_read to check that it advances. Uncheck and apply to disable.",
+    "guideDisable": "Block tools by exact registered names separated by commas. To undo masking or a block, clear the checkbox or remove the name in its original scope and apply again. Existing records do not change.",
+    "guideLimits": "Only text results of the following local Agent tools are covered. Inputs, images, remote calls, source files and network traffic are outside scope. Replaced paths may no longer open. Shield rules and grants are simulations.",
+    "maskHeading": "Mask tool results",
+    "maskOpt": "Mask",
+    "maskGlobal": "Enabled globally",
+    "maskHint": "Add a computer name, username or home directory. For checked fields the plugin matches local identities and substitutes your values in results.",
+    "maskConflictHelp": "Avoid including real names in aliases. Unsafe replacements stop the call or withhold the result. Completed actions cannot be undone.",
+    "maskConfirm": "For enabled masks the plugin will read local identities as needed for matching. Originals are not copied into settings.",
+    "maskTools": "Covered local tools",
+    "workInvalid": "Saved settings are invalid. Editing is paused to prevent data loss. Check this plugin’s host settings.",
+    "maskKeepLocal": "Keep masking here if global masking is turned off"
   }
 }

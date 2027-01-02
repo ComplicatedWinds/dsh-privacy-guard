@@ -1,4 +1,5 @@
-import { applyProfiles, clockText, emptyProfile, readProfiles, saveProfile, startClock, staticKeys, wallTime, zones } from './agent.js'
+import { coveredTools } from './identity.js'
+import { sameProfile, identityKeys, applyProfiles, clockText, emptyProfile, readProfiles, saveProfile, startClock, staticKeys, wallTime, zones } from './agent.js'
 import { workspaceTitle } from './compat.js'
 
 export function workComponents(React, Button) {
@@ -28,6 +29,14 @@ export function workComponents(React, Button) {
         onChange={e => edit(e.target.value,zone)}/></label>
       {current ? <span className="pg-time">{current}</span> : data?.input && <span role="alert">{t('invalidClock')}</span>}
     </div>
+  }
+  function Instructions({t}) {
+    return <details className="pg-instructions">
+      <summary>{t('guideTitle')}</summary>
+      <ol>{['guideScope','guideValues','guideTest','guideClock','guideDisable'].map(key => <li key={key}>{t(key)}</li>)}</ol>
+      <div>{t('guideLimits')}</div>
+      <div>{t('maskTools')} · <code>{coveredTools.join(', ')}</code></div>
+    </details>
   }
   function Inherited({t,common,row}) {
     const clock = useClock(!row.time && common.clock)
@@ -62,13 +71,14 @@ export function workComponents(React, Button) {
     const rows = useMemo(() => {
       try { return readProfiles(state.value?.profiles) } catch { return null }
     },[state.value])
-    if (state.status !== 'ready' || !rows || !Number.isSafeInteger(state.revision) || typeof form.mutate !== 'function') {
+    if (state.status === 'ready' && !rows) return <p role="alert">{t('workInvalid')}</p>
+    if (state.status !== 'ready' || !Number.isSafeInteger(state.revision) || typeof form.mutate !== 'function') {
       return <p role="status">{t(state.status === 'loading' ? 'workLoading' : 'workMissing')}</p>
     }
     const base = rows.find(x => x.scope === scope) ?? emptyProfile(scope)
-    const row = draft ?? {scope,revision:state.revision,values:base.values,names:base.blocked.join(', '),
+    const row = draft ?? {scope,base,values:base.values,mask:base.mask ?? [],names:base.blocked.join(', '),
       time:base.clock && {zone:base.clock.zone,input:wallTime(base.clock.start,base.clock.zone),clock:base.clock}}
-    const stale = row.revision !== state.revision || row.scope !== scope
+    const stale = row.scope !== scope || !sameProfile(row.base,base)
     const patch = fields => record({...row,...fields})
     const common = rows.find(x => x.scope === '')
     async function apply() {
@@ -76,12 +86,14 @@ export function workComponents(React, Button) {
       let raw
       try {
         const blocked = [...new Set(row.names.split(/[,，\s]+/u).filter(Boolean))]
-        raw = saveProfile(rows,{scope,blocked,values:row.values,clock:row.time?.clock ?? null})
+        raw = saveProfile(rows,{scope,blocked,values:row.values,...(row.mask.length ? {mask:row.mask} : {}),clock:row.time?.clock ?? null})
       } catch { record(row,'invalidProfile'); return }
-      if (!window.confirm(t('workConfirm'))) return
+      const warning = row.mask.length || (local && common?.mask?.length) ? '\n'+t('maskConfirm') : ''
+      const label = local ? `${t('local')} · ${workspaceTitle(space) || scope}` : t('agentGlobal')
+      if (!window.confirm(label+'\n'+t('workConfirm')+warning)) return
       wait(true)
       try {
-        const ok = await applyProfiles(form,raw,row.revision)
+        const ok = await applyProfiles(form,raw,state.revision)
         record(ok ? null : row,ok ? 'workSaved' : 'workFailed')
       } catch { record(row,'workFailed') } finally {wait(false)}
     }
@@ -98,10 +110,26 @@ export function workComponents(React, Button) {
         {Object.entries(row.values).map(([key,value]) => <div key={key} className="pg-value">
           <label>{t(key)}<input value={value} maxLength={512} autoComplete="off" spellCheck={false}
             onChange={e => patch({values:{...row.values,[key]:e.target.value}})}/></label>
-          <Button aria-label={t('remove')+' '+t(key)} onClick={() => {const values = {...row.values};delete values[key];patch({values})}}>{t('remove')}</Button>
+          <Button aria-label={t('remove')+' '+t(key)} onClick={() => {const values = {...row.values};delete values[key];patch({values,mask:row.mask.filter(k => k !== key)})}}>{t('remove')}</Button>
         </div>)}
         {!!available.length && <select aria-label={t('addParam')} value="" onChange={e => patch({values:{...row.values,[e.target.value]:''}})}>
           <option disabled value="">{t('addParam')}</option>{available.map(k => <option key={k} value={k}>{t(k)}</option>)}</select>}
+        <div className="pg-masking" role="group" aria-label={t('maskHeading')}>
+          <strong>{t('maskHeading')}</strong>
+          <div>{t('maskHint')}</div>
+          {identityKeys.map(key => {
+            const inherited = local && common?.mask?.includes(key)
+            const enabled = row.mask.includes(key)
+            if (!inherited && !Object.hasOwn(row.values,key)) return null
+            return <div key={key} className="pg-line">
+              {inherited && <span>{t(key)} · {t('maskGlobal')}</span>}
+              {Object.hasOwn(row.values,key) && <label><input type="checkbox" checked={enabled}
+                onChange={e => patch({mask:e.target.checked ? [...row.mask,key] : row.mask.filter(k => k !== key)})}/>
+                {t(inherited ? 'maskKeepLocal' : 'maskOpt')} · {t(key)}</label>}
+            </div>
+          })}
+          {!!(row.mask.length || (local && common?.mask?.length)) && <div>{t('maskConflictHelp')}</div>}
+        </div>
         <label><input type="checkbox" checked={!!row.time} onChange={e => patch({time:e.target.checked ? {zone:'UTC',input:'',clock:null} : null})}/>{t('autoClock')}</label>
         {row.time && <ClockFields t={t} data={row.time} change={time => patch({time})}/>}
         <label>{t('blockedTools')}<input value={row.names} autoComplete="off" placeholder={t('blockedHint')} onChange={e => patch({names:e.target.value})}/></label>
@@ -112,5 +140,5 @@ export function workComponents(React, Button) {
       </div>
     </section>
   }
-  return {WorkPanel,ClockFields,useClock}
+  return {Instructions,WorkPanel,ClockFields,useClock}
 }

@@ -51,3 +51,8 @@
 .pg-inherited dl>div{display:grid;grid-template-columns:minmax(90px,26%) 1fr;gap:8px;margin-block:5px}
 .pg-inherited dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .pg-root .pg-work fieldset{grid-template-columns:minmax(0,1fr)}
+.pg-root .pg-instructions{max-width:840px;margin:0 auto 12px;overflow-wrap:anywhere}
+.pg-root .pg-instructions summary{font-weight:650;color:var(--brand)}
+.pg-root .pg-instructions li,.pg-root .pg-instructions div{margin-block:7px}
+.pg-root .pg-masking{display:grid;gap:6px;padding:12px;background:var(--soft);border-radius:9px}
+.pg-root .pg-masking .pg-line{margin:0}

@@ -47,7 +47,7 @@ window.__ModuleLoader__.load({
     function Button({children, active, ...props}) {
       return <button type="button" className={active ? "pg-btn pg-active" : "pg-btn"} {...props}>{children}</button>
     }
-    const {WorkPanel,ClockFields,useClock} = workComponents(React,Button)
+    const {Instructions,WorkPanel,ClockFields,useClock} = workComponents(React,Button)
     function NumberField({t,value,change}) {
       // Preserve intermediate typing such as 1.0 and 1e- until blur.
       const [typing,setTyping] = useState(null)
@@ -388,7 +388,7 @@ window.__ModuleLoader__.load({
         return true
       }
       const header = <div className="pg-line pg-head">
-        <strong>{t("title")}</strong><small>0.0.8</small><b>{t("notice")}</b>
+        <strong>{t("title")}</strong><small>0.0.9</small><b>{t("notice")}</b>
         {modal && openSettings && <Button onClick={() => {if (close()) openSettings()}}>{t("workSettings")}</Button>}
         {onClose && <Button data-pg-close="" onClick={close} aria-label={t("close")}
           aria-keyshortcuts={modal ? "Escape" : undefined} title={modal ? t("exitHint") : t("close")}>
@@ -583,6 +583,7 @@ window.__ModuleLoader__.load({
         const center = <Center key={scopeKey} {...{t,space,onClose,modal,openSettings,session,scopeKey,editors}}
             renderFactorySlot={hasReview ? renderFactorySlot : undefined} spaces={Array.isArray(groups?.items) ? groups.items : []}/>
         return <div className="pg-root"><style>{css}</style>
+          {!modal && <Instructions t={t}/>}
           {!modal && (form ? <WorkPanel t={t} form={form} space={space}/> : <p>{t("workMissing")}</p>)}
           {modal ? center : <details className="pg-lab"><summary>{t("lab")}</summary>{center}</details>}
         </div>

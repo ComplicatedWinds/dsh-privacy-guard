@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "dsh-security-guard",
-    "description": "Configure simulated Agent values, a running clock and blocked tools globally or per workspace. Open the shield for policy simulation and local masking."
+    "description": "Open Settings and expand How to use this plugin. Enable selected local identities to mask matching tool results, simulate a clock or block tools. Disabling stops processing new calls. Network traffic is outside scope."
   }
 }

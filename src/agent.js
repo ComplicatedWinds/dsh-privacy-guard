@@ -2,6 +2,7 @@ import { parseInput } from './input.js'
 import { builtins, noSendDemo } from './policy.js'
 
 export const reader = 'privacy_guard_read'
+export const identityKeys = ['computer','user','home']
 export const staticKeys = builtins.filter(x => x.category !== 'file' && x.category !== 'out' && !noSendDemo(x.id) && !['clock','timezone'].includes(x.id)).map(x => x.id)
 export const emptyProfile = scope => ({scope, blocked:[], values:{}, clock:null})
 
@@ -49,12 +50,18 @@ export function readProfiles(raw) {
   check(Array.isArray(rows) && rows.length <= 128)
   const seen = new Set()
   for (const row of rows) {
-    check(shape(row,['scope','values','clock','blocked']))
+    const fields = ['scope','values','clock','blocked']
+    check(shape(row,fields) || shape(row,[...fields,'mask']))
     const {scope,blocked,values,clock} = row
     check(typeof scope === 'string' && scope.length <= 256 && !/[\x00-\x1f]/.test(scope) && !seen.has(scope))
     seen.add(scope)
     check(Array.isArray(blocked) && blocked.length <= 128 && blocked.every(k => typeof k === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(k)))
     check(object(values))
+    if (Object.hasOwn(row,'mask')) {
+      check(Array.isArray(row.mask) && row.mask.length <= identityKeys.length)
+      check(new Set(row.mask).size === row.mask.length)
+      check(row.mask.every(k => identityKeys.includes(k) && Object.hasOwn(values,k)))
+    }
     for (const [k,v] of Object.entries(values)) {
       check(staticKeys.includes(k) && typeof v === 'string' && v.length <= 512 && /[^\s\p{C}\p{M}\u2800]/u.test(v) && !/[\p{Cc}\p{Cf}]/u.test(v))
     }
@@ -79,7 +86,8 @@ export function effectiveProfile(rows, scope) {
   const common = rows.find(x => x.scope === '') ?? emptyProfile('')
   const local = scope && rows.find(x => x.scope === scope)
   if (!local) return common
-  return {scope, blocked:[...new Set([...common.blocked,...local.blocked])],
+  const mask = [...new Set([...(common.mask ?? []),...(local.mask ?? [])])]
+  return {scope, ...(mask.length ? {mask} : {}), blocked:[...new Set([...common.blocked,...local.blocked])],
     values:{...common.values,...local.values},clock:local.clock ?? common.clock}
 }
 
@@ -99,4 +107,9 @@ export async function applyProfiles(form, raw, revision) {
   const ok = await form.mutate([{op:'set',path:['profiles'],value:raw}],revision)
   const accepted = form.getSnapshot()
   return ok && accepted.status === 'ready' && accepted.value?.profiles === raw
+}
+
+// Rebase only over unrelated scope edits. applyProfiles still fences the final write.
+export function sameProfile(before, current) {
+  return before.scope === current.scope && JSON.stringify(before) === JSON.stringify(current)
 }

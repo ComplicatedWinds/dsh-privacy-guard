@@ -1,3 +1,5 @@
+import { homedir, hostname, userInfo } from 'node:os'
+import { installMask } from './src/identity.js'
 import { createRequire } from 'node:module'
 import { isAbsolute, join } from 'node:path'
 import { effectiveProfile, readParameter, readProfiles, reader, staticKeys } from './src/agent.js'
@@ -40,10 +42,13 @@ export function apply(ctx, config) {
     }
     return effectiveProfile(rows,scope)
   }
+  const prepareMask = installMask(ctx,{computer:hostname,user:() => userInfo().username,home:homedir})
   ctx.tools.guard(exec => {
     if (!exec.agent) return
     try {
-      if (profile(exec.agent).blocked.includes(exec.name)) return 'Blocked by the Agent tool policy.'
+      const current = profile(exec.agent)
+      if (current.blocked.includes(exec.name)) return 'Blocked by the Agent tool policy.'
+      return prepareMask(exec,current)
     } catch { return 'Agent policy unavailable. Check the privacy guard settings.' }
   })
   ctx.tools.register(host.defineTool({
